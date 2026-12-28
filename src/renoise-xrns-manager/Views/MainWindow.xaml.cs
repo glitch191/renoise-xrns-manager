@@ -296,7 +296,7 @@ public partial class MainWindow : Window
         var wanted = songs.Where(s => CanGenerate(s, state)).ToList();
         if (wanted.Count == 0 || !await CheckRenoiseToolAsync()) return;
         if (state == WavState.Outdated && !await _dialogs.ConfirmAsync("Replace outdated WAV",
-                $"Render {(wanted.Count == 1 ? $"\"{wanted[0].Name}\"" : $"{wanted.Count} songs")} again? Each old WAV goes to the Recycle Bin once the new one is complete and checked.",
+                $"Render {(wanted.Count == 1 ? $"\"{wanted[0].Name}\"" : $"{wanted.Count} songs")} again? {(wanted.Count == 1 ? "The" : "Each")} old WAV goes to the Recycle Bin once the new one is complete and checked.",
                 wanted.Count == 1 ? "Replace WAV" : "Replace WAVs")) return;
         if (!_vm.QueueState.IsRunning && !await ConfirmStartAsync(wanted.Count + _vm.QueueState.OpenCount)) return;
         ShowQueue();
@@ -781,7 +781,8 @@ public partial class MainWindow : Window
         if (!keepRunning && !_quitConfirmed && _vm.QueueState.IsRunning)
         {
             e.Cancel = true;
-            if (!_dialogs.IsOpen) ConfirmQuit(); else _quitting = false;
+            // The question has to wait until this attempt to close is over.
+            if (!_dialogs.IsOpen) Dispatcher.BeginInvoke(ConfirmQuit); else _quitting = false;
             return;
         }
         Details.SaveNote(wait: true);

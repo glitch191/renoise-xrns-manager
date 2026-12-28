@@ -372,6 +372,7 @@ public sealed class MainViewModel : Observable
         _queueUpdatePending = 0;
         var wasRunning = QueueState.IsRunning;
         QueueState = Queue.Snapshot;
+        if (QueueState.IsRunning && !wasRunning) Message = null; // the result of the previous run
         if (QueueState.IsRunning) _runJobs.UnionWith(QueueState.Jobs.Where(j => j.IsOpen).Select(j => j.Id));
         else if (wasRunning)
         {

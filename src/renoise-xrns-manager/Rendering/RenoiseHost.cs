@@ -67,7 +67,7 @@ public sealed class RenoiseHost(Settings settings) : IRenoiseHost
     {
         if (Executable is not { } executable) return (ToolState.RenoiseNotFound, null);
         var version = FileVersionInfo.GetVersionInfo(executable).ProductVersion;
-        var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Renoise", "V" + version, "Scripts", "Tools", ToolFileName, "manifest.xml");
+        var manifest = Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? "", "Renoise", "V" + version, "Scripts", "Tools", ToolFileName, "manifest.xml");
         try
         {
             if (!File.Exists(manifest)) return (ToolState.NotInstalled, null);

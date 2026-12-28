@@ -31,7 +31,8 @@ public sealed class RenoiseBridge : IDisposable
         TryDelete(_reply);
     }
 
-    public static string DefaultFolder => Path.Combine(AppPaths.DefaultDataDir, "bridge");
+    /// <summary>Built from the same environment variable as in the tool, so both always look in the same place.</summary>
+    public static string DefaultFolder => Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", AppPaths.AppName, "bridge");
 
     public string Session { get; } = Guid.NewGuid().ToString("N");
 
