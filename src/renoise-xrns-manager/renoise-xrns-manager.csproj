@@ -32,4 +32,14 @@
     <Page Include="App.xaml" />
     <InternalsVisibleTo Include="renoise-xrns-manager.Tests" />
   </ItemGroup>
+  <!-- The Renoise tool is a zip archive with its files at the top level. -->
+  <Target Name="PackRenoiseTool" BeforeTargets="AssignTargetPaths" Inputs="..\..\renoise-tool\manifest.xml;..\..\renoise-tool\main.lua" Outputs="$(IntermediateOutputPath)renoise-tool.xrnx">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <ZipDirectory SourceDirectory="..\..\renoise-tool" DestinationFile="$(IntermediateOutputPath)renoise-tool.xrnx" Overwrite="true" />
+  </Target>
+  <Target Name="EmbedRenoiseTool" AfterTargets="PackRenoiseTool" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)renoise-tool.xrnx" LogicalName="renoise-tool.xrnx" />
+    </ItemGroup>
+  </Target>
 </Project>

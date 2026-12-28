@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using RenoiseXrnsManager.Data;
+using RenoiseXrnsManager.Library;
 
 namespace RenoiseXrnsManager.Views;
 
@@ -30,7 +31,7 @@ public partial class DetailsView : UserControl
         Refresh();
     }
 
-    private void Refresh()
+    public void Refresh()
     {
         if (_vm is null) return;
         var songs = _vm.Selected;
@@ -57,12 +58,30 @@ public partial class DetailsView : UserControl
             WavText.Text = song.WavLabel;
             if (song.NeedsMatch) ShowMatches(song);
         }
+        ShowGeneration(songs);
         StatusBox.SelectedIndex = songs.All(s => s.Status == songs[0].Status) ? (int)songs[0].Status : -1;
         ShowTags(songs);
         _updating = false;
     }
 
     private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private void ShowGeneration(IReadOnlyList<SongItem> songs)
+    {
+        var free = songs.Where(s => !s.Song.IsMissing && !_vm!.IsInQueue(s)).ToList();
+        void Set(Button button, WavState state, string single, string several)
+        {
+            var count = free.Count(s => s.WavState == state);
+            button.Visibility = Show(count > 0);
+            button.Content = songs.Count == 1 ? single : string.Format(System.Globalization.CultureInfo.InvariantCulture, several, count);
+        }
+        Set(GenerateButton, WavState.None, "Generate WAV", "Generate missing WAVs ({0})");
+        Set(ReplaceButton, WavState.Outdated, "Replace outdated WAV", "Replace outdated WAVs ({0})");
+        GenerateArea.Visibility = Show(GenerateButton.Visibility == Visibility.Visible || ReplaceButton.Visibility == Visibility.Visible);
+    }
+
+    private async void OnGenerate(object sender, RoutedEventArgs e) => await Main.GenerateAsync(_vm!.Selected, WavState.None);
+    private async void OnReplace(object sender, RoutedEventArgs e) => await Main.GenerateAsync(_vm!.Selected, WavState.Outdated);
 
     private void ShowTags(IReadOnlyList<SongItem> songs)
     {

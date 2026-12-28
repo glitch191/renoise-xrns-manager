@@ -30,6 +30,11 @@
           <TextBlock Grid.Row="4" Text="WAV" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="WavText" Grid.Row="4" Grid.Column="1"/>
         </Grid>
 
+        <WrapPanel x:Name="GenerateArea" Margin="0,8,0,0">
+          <Button x:Name="GenerateButton" Margin="0,0,8,4" Click="OnGenerate" ToolTip="Render with Renoise and store the WAV next to the song"/>
+          <Button x:Name="ReplaceButton" Margin="0,0,8,4" Click="OnReplace" ToolTip="Render again. The old WAV goes to the Recycle Bin once the new one is complete"/>
+        </WrapPanel>
+
         <TextBlock Text="Status" Style="{StaticResource SectionLabel}"/>
         <ComboBox x:Name="StatusBox" SelectionChanged="OnStatusChosen" AutomationProperties.Name="Status"/>
 

@@ -24,6 +24,31 @@
     <RadioButton x:Name="TrayChoice" GroupName="Close" Content="Keep running in the notification area" Click="OnCloseBehavior"/>
     <CheckBox x:Name="StartupBox" Content="Start with Windows" Click="OnStartup"/>
 
+    <TextBlock Text="WAV generation" Style="{StaticResource SectionLabel}" Margin="0,24,0,4"/>
+    <DockPanel>
+      <Button x:Name="RenoiseButton" DockPanel.Dock="Right" Content="Choose Renoise" Margin="8,0,0,0" Click="OnChooseRenoise"/>
+      <TextBlock x:Name="RenoiseText" VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </DockPanel>
+    <DockPanel Margin="0,8,0,0">
+      <Button x:Name="ToolButton" DockPanel.Dock="Right" Content="Install Renoise tool" Margin="8,0,0,0" Click="OnInstallTool"/>
+      <TextBlock x:Name="ToolText" VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </DockPanel>
+    <Grid Margin="0,8,0,0" HorizontalAlignment="Left">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="176"/></Grid.ColumnDefinitions>
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+      <Grid.Resources><Style TargetType="TextBlock"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="0,0,16,0"/></Style></Grid.Resources>
+      <TextBlock Text="Sample rate"/>
+      <ComboBox x:Name="RateBox" Grid.Column="1" Margin="0,2" SelectionChanged="OnRenderChoice" AutomationProperties.Name="Sample rate"/>
+      <TextBlock Grid.Row="1" Text="Bit depth"/>
+      <ComboBox x:Name="DepthBox" Grid.Row="1" Grid.Column="1" Margin="0,2" SelectionChanged="OnRenderChoice" AutomationProperties.Name="Bit depth"/>
+      <TextBlock Grid.Row="2" Text="Interpolation"/>
+      <ComboBox x:Name="InterpolationBox" Grid.Row="2" Grid.Column="1" Margin="0,2" SelectionChanged="OnRenderChoice" AutomationProperties.Name="Interpolation"/>
+      <TextBlock Grid.Row="3" Text="Wait for plugins (seconds)"/>
+      <TextBox x:Name="PluginDelayBox" Grid.Row="3" Grid.Column="1" Margin="0,2" LostKeyboardFocus="OnDelaysLostFocus" AutomationProperties.Name="Wait for plugins in seconds" ToolTip="Time between opening a song and rendering it, 0 to 600"/>
+      <TextBlock Grid.Row="4" Text="Warn when Renoise is silent (seconds)"/>
+      <TextBox x:Name="TimeoutBox" Grid.Row="4" Grid.Column="1" Margin="0,2" LostKeyboardFocus="OnDelaysLostFocus" AutomationProperties.Name="Warn when Renoise is silent, in seconds" ToolTip="10 to 3600. Large songs keep Renoise busy while they load"/>
+    </Grid>
+
     <TextBlock Text="Explorer menu" Style="{StaticResource SectionLabel}"/>
     <TextBlock x:Name="MenuText" TextWrapping="Wrap" Style="{StaticResource Paragraph}"/>
     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">

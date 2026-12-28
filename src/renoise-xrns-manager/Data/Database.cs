@@ -11,7 +11,7 @@ public sealed class DatabaseDamagedException(string message, Exception? inner = 
 /// </summary>
 public sealed class Database
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     public const int PaletteSize = 10;
     private readonly string _connectionString;
 
@@ -110,8 +110,19 @@ public sealed class Database
                     PRIMARY KEY (song_id, missing_song_id)
                 ) WITHOUT ROWID;
                 """);
-            Execute(connection, $"PRAGMA user_version={SchemaVersion}");
         }
+        if (version < 2)
+            Execute(connection, """
+                CREATE TABLE render_jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+                    replace_wav INTEGER NOT NULL,
+                    state INTEGER NOT NULL,
+                    message TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX render_jobs_by_song ON render_jobs(song_id);
+                """);
+        if (version < SchemaVersion) Execute(connection, $"PRAGMA user_version={SchemaVersion}");
         transaction.Commit();
     }
 
@@ -357,6 +368,38 @@ public sealed class Database
 
     public void SetTagColor(long id, int color) => InTransaction(connection =>
         Execute(connection, "UPDATE tags SET color=$color WHERE id=$id", ("$color", color), ("$id", id)));
+
+    // WAV generation
+
+    public List<RenderJob> GetRenderJobs()
+    {
+        using var connection = Open();
+        using var reader = Command(connection, "SELECT id, song_id, replace_wav, state, message FROM render_jobs ORDER BY id").ExecuteReader();
+        var result = new List<RenderJob>();
+        while (reader.Read())
+            result.Add(new RenderJob(reader.GetInt64(0), reader.GetInt64(1), reader.GetBoolean(2)) { State = (RenderState)reader.GetInt32(3), Message = reader.GetString(4) });
+        return result;
+    }
+
+    /// <summary>Adds waiting jobs. Songs that no longer exist are skipped.</summary>
+    public void AddRenderJobs(IEnumerable<long> songIds, bool replace) => InTransaction(connection =>
+    {
+        foreach (var id in songIds)
+            Execute(connection, "INSERT INTO render_jobs (song_id, replace_wav, state) SELECT id, $replace, $state FROM songs WHERE id=$id",
+                ("$replace", replace), ("$state", (int)RenderState.Waiting), ("$id", id));
+    });
+
+    public void SaveRenderJobs(IEnumerable<RenderJob> jobs) => InTransaction(connection =>
+    {
+        foreach (var job in jobs)
+            Execute(connection, "UPDATE render_jobs SET state=$state, message=$message WHERE id=$id",
+                ("$state", (int)job.State), ("$message", job.Message), ("$id", job.Id));
+    });
+
+    public void DeleteRenderJobs(IEnumerable<long> ids) => InTransaction(connection =>
+    {
+        foreach (var id in ids) Execute(connection, "DELETE FROM render_jobs WHERE id=$id", ("$id", id));
+    });
 
     // Backup
 

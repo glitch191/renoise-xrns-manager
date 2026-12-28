@@ -1,0 +1,51 @@
+<UserControl x:Class="RenoiseXrnsManager.Views.QueueView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources><BooleanToVisibilityConverter x:Key="Visible"/></UserControl.Resources>
+  <DockPanel Margin="12,8,0,8">
+    <StackPanel DockPanel.Dock="Top" Margin="0,0,12,8">
+      <TextBlock Text="WAV generation" Style="{StaticResource Heading}"/>
+      <TextBlock x:Name="ActivityText" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      <Border x:Name="NoticeBox" BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}" Padding="8" Margin="0,8,0,0">
+        <TextBlock x:Name="NoticeText" TextWrapping="Wrap" Foreground="{StaticResource WarningBrush}" AutomationProperties.LiveSetting="Polite"/>
+      </Border>
+      <Button x:Name="AllButton" HorizontalAlignment="Left" Margin="0,8,0,0" Click="OnAllMissing" ToolTip="Add every song without a WAV. Outdated WAVs are not included"/>
+      <WrapPanel Margin="0,8,0,0">
+        <Button x:Name="StartButton" Content="Start" Margin="0,0,4,4" Click="OnStart" ToolTip="Render the waiting songs with Renoise"/>
+        <Button x:Name="CancelButton" Content="Cancel all" Margin="0,0,4,4" Click="OnCancelAll" ToolTip="Stop the current render and cancel the waiting songs"/>
+        <Button x:Name="RetryButton" Content="Retry failed" Margin="0,0,4,4" Click="OnRetryAll" ToolTip="Put the failed songs back in the queue"/>
+        <Button x:Name="ClearButton" Content="Clear finished" Margin="0,0,4,4" Click="OnClear" ToolTip="Remove the finished songs from this list. No file is deleted"/>
+      </WrapPanel>
+    </StackPanel>
+    <ItemsControl x:Name="JobList" Focusable="False" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="WAV queue">
+      <ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+      <ItemsControl.Template>
+        <ControlTemplate TargetType="ItemsControl">
+          <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto" Focusable="False" Padding="0,0,4,0"><ItemsPresenter/></ScrollViewer>
+        </ControlTemplate>
+      </ItemsControl.Template>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate>
+          <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,6" Margin="0,0,8,0">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="{Binding ActionLabel}" Style="{StaticResource FlatButton}" VerticalAlignment="Top" Margin="4,0,0,0" Click="OnJobAction"
+                      Visibility="{Binding HasAction, Converter={StaticResource Visible}}" AutomationProperties.Name="{Binding ActionName}"/>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                <TextBlock Text="{Binding StateText}" Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+                <ProgressBar Value="{Binding Percent, Mode=OneWay}" Height="4" Margin="0,4,0,0" Visibility="{Binding HasProgress, Converter={StaticResource Visible}}" AutomationProperties.Name="Render progress">
+                  <ProgressBar.Template>
+                    <ControlTemplate TargetType="ProgressBar">
+                      <Grid x:Name="PART_Track" Background="{StaticResource PressedBrush}"><Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{StaticResource AccentBrush}"/></Grid>
+                    </ControlTemplate>
+                  </ProgressBar.Template>
+                </ProgressBar>
+                <TextBlock Text="{Binding Message}" FontSize="13" TextWrapping="Wrap" Foreground="{StaticResource WarningBrush}" Visibility="{Binding HasMessage, Converter={StaticResource Visible}}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+  </DockPanel>
+</UserControl>

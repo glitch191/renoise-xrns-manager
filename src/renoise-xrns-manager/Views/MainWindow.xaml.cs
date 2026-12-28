@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using RenoiseXrnsManager.Audio;
 using RenoiseXrnsManager.Data;
 using RenoiseXrnsManager.Library;
+using RenoiseXrnsManager.Rendering;
 
 namespace RenoiseXrnsManager.Views;
 
@@ -17,6 +18,8 @@ public partial class MainWindow : Window
 {
     /// <summary>Widths without zoom: 1360 is 1700 physical pixels at 125%.</summary>
     private const double WideLayout = 1360;
+    /// <summary>2300 physical pixels at 125%: room for the details and the queue side by side.</summary>
+    private const double ExtraWideLayout = 1840;
     private const string DragFormat = "renoise-xrns-manager/songs";
 
     private readonly MainViewModel _vm;
@@ -25,7 +28,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _positionTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private readonly DispatcherTimer _messageTimer = new() { Interval = TimeSpan.FromSeconds(12) };
     private readonly List<SongListBox> _lists = [];
-    private bool _syncingSelection, _updatingSlider, _draggingSlider, _quitting, _adapting;
+    private bool _syncingSelection, _updatingSlider, _draggingSlider, _quitting, _adapting, _queueShown;
     private bool _narrowFolders, _narrowDetails; // choices in a narrow window are not remembered
     private int _expandCounter;
     private List<object> _keptSelection = [];
@@ -43,6 +46,9 @@ public partial class MainWindow : Window
         vm.AfterRefresh += RestoreSelection;
         vm.PropertyChanged += (_, e) => OnViewModelChanged(e.PropertyName);
         Details.Attach(vm);
+        vm.QueueUpdated += Details.Refresh;
+        QueueList.Attach(vm);
+        _queueShown = vm.QueueState.OpenCount > 0;
         VolumeSlider.Value = vm.Settings.Volume;
         AutoPlayBox.IsChecked = vm.Settings.AutoPlay;
         _messageTimer.Tick += (_, _) => vm.Message = null;
@@ -266,14 +272,104 @@ public partial class MainWindow : Window
         var play = Add("Play or pause", "Space", _vm.PlayOrPause);
         var open = Add("Open in Renoise", "Enter", OpenSelected);
         Add("Edit tags", "T", EditTags);
+        var generate = Add("Generate WAV", "", () => _ = GenerateAsync(_vm.Selected, WavState.None));
+        var replace = Add("Replace outdated WAV", "", () => _ = GenerateAsync(_vm.Selected, WavState.Outdated));
         menu.Items.Add(new Separator());
         foreach (var status in SongStatusInfo.All) Add("Status: " + status.Label(), ((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture), () => ChangeStatus(status));
         menu.Opened += (_, _) =>
         {
             play.IsEnabled = _vm.Current is { WavState: not WavState.None };
             open.IsEnabled = _vm.Current is { Song.IsMissing: false };
+            generate.IsEnabled = _vm.Selected.Any(s => CanGenerate(s, WavState.None));
+            replace.IsEnabled = _vm.Selected.Any(s => CanGenerate(s, WavState.Outdated));
         };
         return menu;
+    }
+
+    // WAV generation
+
+    private bool CanGenerate(SongItem song, WavState state) => !song.Song.IsMissing && song.WavState == state && !_vm.IsInQueue(song);
+
+    /// <summary>Adds the songs whose WAV is missing, or those whose WAV is outdated. The two are never mixed.</summary>
+    public async Task GenerateAsync(IReadOnlyList<SongItem> songs, WavState state)
+    {
+        var wanted = songs.Where(s => CanGenerate(s, state)).ToList();
+        if (wanted.Count == 0 || !await CheckRenoiseToolAsync()) return;
+        if (state == WavState.Outdated && !await _dialogs.ConfirmAsync("Replace outdated WAV",
+                $"Render {(wanted.Count == 1 ? $"\"{wanted[0].Name}\"" : $"{wanted.Count} songs")} again? Each old WAV goes to the Recycle Bin once the new one is complete and checked.",
+                wanted.Count == 1 ? "Replace WAV" : "Replace WAVs")) return;
+        if (!_vm.QueueState.IsRunning && !await ConfirmStartAsync(wanted.Count + _vm.QueueState.OpenCount)) return;
+        ShowQueue();
+        await RunQueueAsync(() =>
+        {
+            _vm.Queue.Add(wanted.Select(s => s.Id), state == WavState.Outdated);
+            _vm.Queue.Start();
+        });
+    }
+
+    public async Task StartQueueAsync()
+    {
+        if (!await CheckRenoiseToolAsync() || !await ConfirmStartAsync(_vm.QueueState.OpenCount)) return;
+        await RunQueueAsync(_vm.Queue.Start);
+    }
+
+    private async Task RunQueueAsync(Action change)
+    {
+        try { await Task.Run(change); }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or IOException)
+        {
+            Log.Error("Changing the queue", e);
+            _vm.Message = "The queue could not be saved: " + e.Message;
+        }
+    }
+
+    private async Task<bool> CheckRenoiseToolAsync()
+    {
+        var (state, _) = await Task.Run(_vm.Renoise.GetToolState);
+        switch (state)
+        {
+            case ToolState.Installed: return true;
+            case ToolState.RenoiseNotFound:
+                _vm.Message = "Renoise was not found. Choose Renoise.exe in Settings, WAV generation.";
+                return false;
+        }
+        if (await _dialogs.ConfirmAsync(state == ToolState.OtherVersion ? "Update the Renoise tool" : "Install the Renoise tool",
+                "Renoise needs a small tool to render songs for this application. Renoise opens and installs it. Then start the generation again.",
+                state == ToolState.OtherVersion ? "Update the tool" : "Install the tool")) InstallRenoiseTool();
+        return false;
+    }
+
+    public async void InstallRenoiseTool()
+    {
+        try
+        {
+            await Task.Run(() => _vm.Renoise.InstallTool(_paths.DataDir));
+            _vm.Message = "Renoise is installing the tool. If Renoise asks, accept.";
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+        {
+            Log.Error("Installing the Renoise tool", e);
+            _vm.Message = "The tool could not be installed: " + e.Message;
+        }
+    }
+
+    private async Task<bool> ConfirmStartAsync(int count)
+    {
+        var songs = count == 1 ? "1 song" : $"{count} songs";
+        return await Task.Run(() => _vm.Renoise.IsRunning)
+            ? await _dialogs.ConfirmAsync("Renoise is open",
+                $"Save your song in Renoise first. Renoise then opens and renders {songs}, one at a time, and cannot be used until the end. Your .xrns files are not changed. The song that is open now is opened again at the end if it was saved as a file.",
+                "I have saved, start")
+            : await _dialogs.ConfirmAsync("Generate WAV files",
+                $"Renoise starts, then opens and renders {songs}, one at a time. Do not use Renoise until the end. Your .xrns files are not changed.",
+                "Start");
+    }
+
+    private void ShowQueue()
+    {
+        _queueShown = true;
+        if (!IsWide) _narrowFolders = _narrowDetails = false;
+        AdaptLayout();
     }
 
     // Keyboard
@@ -385,16 +481,18 @@ public partial class MainWindow : Window
 
     private bool IsWide => Root.ActualWidth >= WideLayout;
     private bool FoldersShown => IsWide ? _vm.Settings.ShowFolders ?? true : _narrowFolders;
-    private bool DetailsShown => IsWide ? _vm.Settings.ShowDetails ?? true : _narrowDetails;
+    private bool DetailsShown => IsWide ? (_vm.Settings.ShowDetails ?? true) && (!_queueShown || Root.ActualWidth >= ExtraWideLayout) : _narrowDetails;
 
     private void AdaptLayout()
     {
         _adapting = true;
         FoldersToggle.IsChecked = FoldersShown;
         DetailsToggle.IsChecked = DetailsShown;
+        QueueToggle.IsChecked = _queueShown;
         _adapting = false;
         FolderPanel.Visibility = FoldersShown ? Visibility.Visible : Visibility.Collapsed;
         DetailsPanel.Visibility = DetailsShown ? Visibility.Visible : Visibility.Collapsed;
+        QueuePanel.Visibility = _queueShown ? Visibility.Visible : Visibility.Collapsed;
         PlayingName.Visibility = Root.ActualWidth < 700 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -403,7 +501,7 @@ public partial class MainWindow : Window
         if (_adapting) return;
         var show = FoldersToggle.IsChecked == true;
         if (IsWide) { _vm.Settings.ShowFolders = show; _vm.SaveSettings(); }
-        else { _narrowFolders = show; if (show) _narrowDetails = false; } // one panel at a time when space is short
+        else { _narrowFolders = show; if (show) _narrowDetails = _queueShown = false; } // one panel at a time when space is short
         AdaptLayout();
     }
 
@@ -411,9 +509,17 @@ public partial class MainWindow : Window
     {
         if (_adapting) return;
         var show = DetailsToggle.IsChecked == true;
+        if (show && Root.ActualWidth < ExtraWideLayout) _queueShown = false; // it takes the place of the queue
         if (IsWide) { _vm.Settings.ShowDetails = show; _vm.SaveSettings(); }
         else { _narrowDetails = show; if (show) _narrowFolders = false; }
         AdaptLayout();
+    }
+
+    private void OnToggleQueue(object sender, RoutedEventArgs e)
+    {
+        if (_adapting) return;
+        if (QueueToggle.IsChecked == true) ShowQueue();
+        else { _queueShown = false; AdaptLayout(); }
     }
 
     /// <summary>Collapses columns instead of squeezing them when the window is too narrow for all.</summary>
@@ -653,13 +759,35 @@ public partial class MainWindow : Window
         Close();
     }
 
+    /// <summary>Windows is ending the session.</summary>
+    public void QuitWithoutQuestion() => _quitConfirmed = _quitting = true;
+
+    private bool _quitConfirmed;
+
+    private async void ConfirmQuit()
+    {
+        BringToFront();
+        var quit = await _dialogs.ConfirmAsync("Quit during the generation?",
+            "The current render is stopped. Its song and the waiting ones stay in the queue, and you can continue at the next launch.", "Quit", "Continue the generation");
+        if (!quit) { _quitting = false; return; }
+        _quitConfirmed = true;
+        RequestQuit();
+    }
+
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         base.OnClosing(e);
+        var keepRunning = !_quitting && _vm.Settings.CloseBehavior == CloseBehavior.KeepInNotificationArea;
+        if (!keepRunning && !_quitConfirmed && _vm.QueueState.IsRunning)
+        {
+            e.Cancel = true;
+            if (!_dialogs.IsOpen) ConfirmQuit(); else _quitting = false;
+            return;
+        }
         Details.SaveNote(wait: true);
         SavePlacement();
         _vm.SaveSettings();
-        if (!_quitting && _vm.Settings.CloseBehavior == CloseBehavior.KeepInNotificationArea)
+        if (keepRunning)
         {
             e.Cancel = true;
             DiagnosticsVisible = false;

@@ -24,11 +24,25 @@ public sealed class Settings
     public bool? ShowFolders { get; set; }
     public bool? ShowDetails { get; set; }
     public List<int> CollapsedColumns { get; set; } = [];
+    /// <summary>Null means: the program associated with .xrns files.</summary>
+    public string? RenoisePath { get; set; }
+    public int RenderSampleRate { get; set; } = 44100;
+    public int RenderBitDepth { get; set; } = 24;
+    public string RenderInterpolation { get; set; } = "precise";
+    /// <summary>Time given to plugins between loading and rendering.</summary>
+    public int PluginDelaySeconds { get; set; } = 5;
+    /// <summary>Silence of Renoise after which the user is told to look at it.</summary>
+    public int ResponseTimeoutSeconds { get; set; } = 120;
     public double? WindowLeft { get; set; }
     public double? WindowTop { get; set; }
     public double? WindowWidth { get; set; }
     public double? WindowHeight { get; set; }
     public bool WindowMaximized { get; set; }
+
+    // The values Renoise accepts.
+    public static readonly int[] SampleRates = [22050, 44100, 48000, 88200, 96000, 192000];
+    public static readonly int[] BitDepths = [16, 24, 32];
+    public static readonly string[] Interpolations = ["default", "precise"];
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -48,6 +62,11 @@ public sealed class Settings
             var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(paths.SettingsFile), Options) ?? new Settings();
             settings.Zoom = ClampZoom(settings.Zoom);
             settings.Volume = Math.Clamp(settings.Volume, 0, 1);
+            if (!SampleRates.Contains(settings.RenderSampleRate)) settings.RenderSampleRate = 44100;
+            if (!BitDepths.Contains(settings.RenderBitDepth)) settings.RenderBitDepth = 24;
+            if (!Interpolations.Contains(settings.RenderInterpolation)) settings.RenderInterpolation = "precise";
+            settings.PluginDelaySeconds = Math.Clamp(settings.PluginDelaySeconds, 0, 600);
+            settings.ResponseTimeoutSeconds = Math.Clamp(settings.ResponseTimeoutSeconds, 10, 3600);
             return settings;
         }
         catch (Exception e) when (e is JsonException or IOException)

@@ -4,6 +4,7 @@ using System.Windows.Media.Animation;
 using RenoiseXrnsManager.Audio;
 using RenoiseXrnsManager.Data;
 using RenoiseXrnsManager.Library;
+using RenoiseXrnsManager.Rendering;
 using RenoiseXrnsManager.Shell;
 using RenoiseXrnsManager.Views;
 
@@ -16,6 +17,8 @@ public partial class App : Application
     private readonly Settings _settings;
     private readonly LibraryService _library;
     private readonly AudioPlayer _player = new();
+    private readonly RenoiseHost _renoise;
+    private readonly RenderQueue _queue;
     private TrayIcon? _tray;
     private MainWindow? _window;
 
@@ -26,6 +29,10 @@ public partial class App : Application
         _instance = instance;
         _settings = Settings.Load(paths);
         _library = new LibraryService(database);
+        _renoise = new RenoiseHost(_settings);
+        _queue = new RenderQueue(database, _settings, _renoise, RenoiseBridge.DefaultFolder);
+        _queue.WavReady += _library.RequestScan;
+        SessionEnding += (_, _) => _window?.QuitWithoutQuestion();
     }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -43,7 +50,7 @@ public partial class App : Application
 
         ApplyZoom(_settings.Zoom);
         _player.Volume = (float)_settings.Volume;
-        var vm = new MainViewModel(_paths, _settings, _library, _player);
+        var vm = new MainViewModel(_paths, _settings, _library, _player, _queue, _renoise);
         _window = new MainWindow(vm, _paths);
         MainWindow = _window;
         _window.QuitRequested += Quit;
@@ -83,6 +90,7 @@ public partial class App : Application
     {
         _tray?.Dispose();
         _player.Dispose();
+        _queue.Shutdown();
         _library.Dispose();
         Shutdown();
     }

@@ -47,6 +47,22 @@ public sealed record Song
     public bool IsMissing => MissingSinceUtc is not null;
 }
 
+public enum RenderState { Waiting = 0, Loading = 1, Rendering = 2, Done = 3, Failed = 4, Canceled = 5 }
+
+/// <summary>One song in the WAV generation queue.</summary>
+public sealed record RenderJob(long Id, long SongId, bool Replace)
+{
+    public RenderState State { get; init; }
+    /// <summary>Reason of a failure, or a remark about a finished render.</summary>
+    public string Message { get; init; } = "";
+    /// <summary>From 0 to 1, only while Renoise reports it.</summary>
+    public double? Progress { get; init; }
+    public DateTime? StartedUtc { get; init; }
+
+    public bool IsActive => State is RenderState.Loading or RenderState.Rendering;
+    public bool IsOpen => State is RenderState.Waiting || IsActive;
+}
+
 public sealed record Tag(long Id, string Name, int Color);
 
 /// <summary>The song at a new path may be the continuation of a missing song.</summary>

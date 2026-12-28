@@ -180,6 +180,7 @@
             <Button Content="Tags" Click="OnManageTags" ToolTip="Rename, merge, recolor or delete tags"/>
             <Button Content="Settings" Click="OnSettings"/>
             <Button Content="Help" Click="OnHelp" ToolTip="Keyboard shortcuts (F1)"/>
+            <ToggleButton x:Name="QueueToggle" Content="{Binding QueueLabel, Mode=OneWay}" Margin="0,0,4,4" Checked="OnToggleQueue" Unchecked="OnToggleQueue" ToolTip="Show or hide the WAV generation queue"/>
             <ToggleButton x:Name="DetailsToggle" Content="Details" Margin="0,0,4,4" Checked="OnToggleDetails" Unchecked="OnToggleDetails" ToolTip="Show or hide the details panel"/>
           </WrapPanel>
           <WrapPanel>
@@ -250,7 +251,7 @@
       <!-- Content -->
       <Grid Margin="8">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Border x:Name="FolderPanel" Width="200" Margin="0,0,8,0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}">
           <DockPanel>
@@ -308,6 +309,9 @@
                      HorizontalAlignment="Center" VerticalAlignment="Center" Background="{StaticResource WindowBrush}" Padding="16"/>
         </Grid>
 
+        <Border x:Name="QueuePanel" Grid.Column="3" Width="288" Margin="8,0,0,0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}" Visibility="Collapsed">
+          <v:QueueView x:Name="QueueList"/>
+        </Border>
         <Border x:Name="DetailsPanel" Grid.Column="2" Width="288" Margin="8,0,0,0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}">
           <v:DetailsView x:Name="Details"/>
         </Border>

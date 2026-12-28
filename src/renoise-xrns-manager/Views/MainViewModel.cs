@@ -3,6 +3,7 @@ using System.Windows;
 using RenoiseXrnsManager.Audio;
 using RenoiseXrnsManager.Data;
 using RenoiseXrnsManager.Library;
+using RenoiseXrnsManager.Rendering;
 
 namespace RenoiseXrnsManager.Views;
 
@@ -19,12 +20,14 @@ public sealed class MainViewModel : Observable
     private string? _message;
     private SongItem? _playing;
 
-    public MainViewModel(AppPaths paths, Settings settings, LibraryService library, AudioPlayer player)
+    public MainViewModel(AppPaths paths, Settings settings, LibraryService library, AudioPlayer player, RenderQueue queue, RenoiseHost renoise)
     {
         _paths = paths;
         Settings = settings;
         Library = library;
         Player = player;
+        (Queue, Renoise, QueueState) = (queue, renoise, queue.Snapshot);
+        queue.Changed += OnQueueChanged;
         foreach (var column in Columns) column.UserCollapsed = settings.CollapsedColumns.Contains((int)column.Status);
         library.Changed += snapshot => Application.Current?.Dispatcher.BeginInvoke(() => Apply(snapshot));
         player.StateChanged += () => Application.Current?.Dispatcher.BeginInvoke(OnPlayerStateChanged);
@@ -39,6 +42,8 @@ public sealed class MainViewModel : Observable
     public Settings Settings { get; }
     public LibraryService Library { get; }
     public AudioPlayer Player { get; }
+    public RenderQueue Queue { get; }
+    public RenoiseHost Renoise { get; }
     public StatusColumn[] Columns { get; } = [.. SongStatusInfo.All.Select(s => new StatusColumn(s))];
     public BulkList<ListRow> Rows { get; } = [];
     public ObservableCollection<FolderNode> Folders { get; } = [];
@@ -218,6 +223,7 @@ public sealed class MainViewModel : Observable
         Raise(nameof(EmptyText));
         Raise(nameof(IsEmpty));
 
+        UpdateQueueItems();
         AfterRefresh?.Invoke();
         SelectionUpdated?.Invoke();
     }
@@ -341,6 +347,64 @@ public sealed class MainViewModel : Observable
         try { Settings.Save(_paths); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Error("Saving settings", e); }
     }
+
+    // WAV generation
+
+    public event Action? QueueUpdated;
+    public QueueSnapshot QueueState { get; private set; }
+    public ObservableCollection<RenderItem> RenderItems { get; } = [];
+    public string QueueLabel => QueueState.OpenCount > 0 ? $"Queue ({QueueState.OpenCount})" : "Queue";
+
+    /// <summary>Songs without a WAV that are not in the queue yet.</summary>
+    public IReadOnlyList<SongItem> SongsToGenerate { get; private set; } = [];
+
+    private int _queueUpdatePending;
+    private readonly HashSet<long> _runJobs = [];
+
+    private void OnQueueChanged()
+    {
+        // Progress arrives on a background thread. Updates that come before the previous one is shown are merged.
+        if (Interlocked.Exchange(ref _queueUpdatePending, 1) == 0) Application.Current?.Dispatcher.BeginInvoke(ApplyQueue);
+    }
+
+    private void ApplyQueue()
+    {
+        _queueUpdatePending = 0;
+        var wasRunning = QueueState.IsRunning;
+        QueueState = Queue.Snapshot;
+        if (QueueState.IsRunning) _runJobs.UnionWith(QueueState.Jobs.Where(j => j.IsOpen).Select(j => j.Id));
+        else if (wasRunning)
+        {
+            var finished = QueueState.Jobs.Where(j => _runJobs.Contains(j.Id)).ToList();
+            _runJobs.Clear();
+            var parts = finished.Where(j => !j.IsOpen).GroupBy(j => j.State).OrderBy(g => g.Key).Select(g => $"{g.Count()} {g.Key.ToString().ToLowerInvariant()}");
+            Message = QueueState.Notice ?? "WAV generation finished: " + string.Join(", ", parts) + ".";
+        }
+        UpdateQueueItems();
+        Raise(nameof(QueueLabel));
+        QueueUpdated?.Invoke();
+    }
+
+    private void UpdateQueueItems()
+    {
+        static int Rank(RenderState state) => state switch { RenderState.Loading or RenderState.Rendering => 0, RenderState.Waiting => 1, RenderState.Failed => 2, _ => 3 };
+        var jobs = QueueState.Jobs.OrderBy(j => Rank(j.State)).ThenBy(j => j.Id).ToList();
+        var wanted = jobs.Select(j => j.Id).ToHashSet();
+        for (var i = RenderItems.Count - 1; i >= 0; i--) if (!wanted.Contains(RenderItems[i].Job.Id)) RenderItems.RemoveAt(i);
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var name = Find(jobs[i].SongId)?.Name ?? "n/a";
+            var at = i;
+            while (at < RenderItems.Count && RenderItems[at].Job.Id != jobs[i].Id) at++;
+            if (at == RenderItems.Count) { RenderItems.Insert(i, new RenderItem(jobs[i], name)); continue; }
+            if (at != i) RenderItems.Move(at, i);
+            RenderItems[i].Update(jobs[i], name);
+        }
+        var open = QueueState.Jobs.Where(j => j.IsOpen).Select(j => j.SongId).ToHashSet();
+        SongsToGenerate = [.. _songs.Values.Where(s => !s.Song.IsMissing && s.WavState == WavState.None && !open.Contains(s.Id)).OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    public bool IsInQueue(SongItem song) => QueueState.Jobs.Any(j => j.IsOpen && j.SongId == song.Id);
 
     // Playback
 

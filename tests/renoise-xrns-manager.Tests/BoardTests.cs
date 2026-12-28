@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using RenoiseXrnsManager.Audio;
 using RenoiseXrnsManager.Data;
 using RenoiseXrnsManager.Library;
+using RenoiseXrnsManager.Rendering;
 using RenoiseXrnsManager.Views;
 
 namespace RenoiseXrnsManager.Tests;
@@ -57,7 +58,8 @@ public sealed class BoardTests : IDisposable
             var settings = new Settings { MusicFolder = _library.Music, ExcludedFolders = [], CollapsedColumns = [(int)SongStatus.InProgress] };
             using var service = new LibraryService(_library.Database);
             using var player = new AudioPlayer();
-            var vm = new MainViewModel(_library.Paths, settings, service, player);
+            var renoise = new RenoiseHost(settings);
+            var vm = new MainViewModel(_library.Paths, settings, service, player, new RenderQueue(_library.Database, settings, renoise, Path.Combine(_library.Paths.DataDir, "bridge")), renoise);
             var window = new MainWindow(vm, _library.Paths) { ShowActivated = false, ShowInTaskbar = false };
             window.SourceInitialized += (_, _) => (window.Left, window.Top, window.Width, window.Height) = (-9000, 0, 1900, 900);
             service.SetScope(_library.Music, []);
