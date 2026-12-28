@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/renoise-xrns-manager/renoise-xrns-manager.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/renoise-xrns-manager.Tests/renoise-xrns-manager.Tests.csproj" />
+  </Folder>
+</Solution>

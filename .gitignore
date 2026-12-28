@@ -1,0 +1,28 @@
+# Build output
+bin/
+obj/
+/artifacts/
+/publish/
+*.exe
+TestResults/
+
+# Editors
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.claude/
+
+# Local data, logs and test material
+*.log
+*.db
+*.db-shm
+*.db-wal
+/data/
+/demo-library/
+/captures/
+*.wav
+*.xrns
+*.xrnx
+Thumbs.db

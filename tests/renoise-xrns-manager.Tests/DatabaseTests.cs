@@ -1,0 +1,101 @@
+using RenoiseXrnsManager.Data;
+
+namespace RenoiseXrnsManager.Tests;
+
+public sealed class DatabaseTests : IDisposable
+{
+    private readonly TestLibrary _library = new();
+    private Database Db => _library.Database;
+    public void Dispose() => _library.Dispose();
+
+    [Fact]
+    public void Tag_names_ignore_case_and_extra_spaces()
+    {
+        var id = Db.GetOrCreateTag("  DnB ");
+        Assert.Equal(id, Db.GetOrCreateTag("dnb"));
+        Assert.Equal(Db.GetOrCreateTag("Été  chaud"), Db.GetOrCreateTag("ÉTÉ CHAUD"));
+        Assert.Equal(["DnB", "Été chaud"], Db.GetTags().Select(t => t.Name));
+        Assert.Throws<ArgumentException>(() => Db.GetOrCreateTag("  "));
+    }
+
+    [Fact]
+    public void Tags_can_be_renamed_merged_recolored_and_deleted()
+    {
+        foreach (var name in new[] { "a", "b" }) _library.AddSong(name + ".xrns");
+        _library.Sync();
+        long x = Db.GetOrCreateTag("x"), y = Db.GetOrCreateTag("y");
+        long a = _library.Song("a.xrns").Id, b = _library.Song("b.xrns").Id;
+        Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [x, y], [b] = [x] });
+
+        Assert.Equal(y, Db.RenameTag(x, " Y "));
+        Assert.Null(Db.RenameTag(x, "X"));
+        Db.SetTagColor(x, 4);
+        Assert.Equal(new Tag(x, "X", 4), Db.GetTags().Single(t => t.Id == x));
+
+        Db.MergeTags(x, y);
+        Assert.Equal([y], _library.Song("a.xrns").TagIds);
+        Assert.Equal([y], _library.Song("b.xrns").TagIds);
+
+        Db.DeleteTag(y);
+        Assert.Empty(_library.Song("a.xrns").TagIds);
+        Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [y] }); // undo after the tag was deleted
+        Assert.Empty(_library.Song("a.xrns").TagIds);
+    }
+
+    [Fact]
+    public void Only_missing_songs_can_be_deleted()
+    {
+        _library.AddSong("a.xrns");
+        _library.Sync();
+        var id = _library.Song("a.xrns").Id;
+        Db.DeleteMissingSongs([id]);
+        Assert.Single(Db.GetSongs());
+        File.Delete(_library.File("a.xrns"));
+        _library.Sync();
+        Db.DeleteMissingSongs([id]);
+        Assert.Empty(Db.GetSongs());
+    }
+
+    [Fact]
+    public void Backup_is_daily_consistent_and_limited_to_ten()
+    {
+        Db.GetOrCreateTag("kept");
+        for (var day = 1; day <= 12; day++) Db.BackupIfDue(_library.Paths.BackupDir, new DateTime(2024, 1, day));
+        var first = File.GetLastWriteTimeUtc(Path.Combine(_library.Paths.BackupDir, "library-2024-01-12.db"));
+        Db.BackupIfDue(_library.Paths.BackupDir, new DateTime(2024, 1, 12));
+        var files = Directory.GetFiles(_library.Paths.BackupDir).Select(Path.GetFileName).Order().ToList();
+        Assert.Equal(10, files.Count);
+        Assert.Equal("library-2024-01-03.db", files[0]);
+        Assert.Equal(first, File.GetLastWriteTimeUtc(Path.Combine(_library.Paths.BackupDir, files[^1]!)));
+
+        var restored = Path.Combine(_library.Paths.DataDir, "restored.db");
+        File.Copy(Path.Combine(_library.Paths.BackupDir, files[^1]!), restored);
+        Assert.Equal("kept", Assert.Single(new Database(restored).GetTags()).Name);
+    }
+
+    [Fact]
+    public void Damaged_database_is_reported_and_left_untouched()
+    {
+        var file = Path.Combine(_library.Paths.DataDir, "damaged.db");
+        File.WriteAllText(file, new string('x', 5000));
+        Assert.Throws<DatabaseDamagedException>(() => new Database(file));
+        Assert.Equal(new string('x', 5000), File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void Settings_are_stored_and_invalid_values_corrected()
+    {
+        var settings = Settings.Load(_library.Paths);
+        Assert.Null(settings.MusicFolder);
+        Assert.Equal(1.25, settings.Zoom);
+        settings.MusicFolder = _library.Music;
+        settings.Zoom = 9;
+        settings.Save(_library.Paths);
+        var loaded = Settings.Load(_library.Paths);
+        Assert.Equal(_library.Music, loaded.MusicFolder);
+        Assert.Equal(2, loaded.Zoom);
+        File.WriteAllText(_library.Paths.SettingsFile, "{ damaged");
+        Assert.Equal(1.25, Settings.Load(_library.Paths).Zoom);
+        Assert.True(File.Exists(_library.Paths.SettingsFile + ".unreadable"));
+    }
+}

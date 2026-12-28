@@ -1,0 +1,84 @@
+using RenoiseXrnsManager.Data;
+using RenoiseXrnsManager.Library;
+
+namespace RenoiseXrnsManager.Tests;
+
+public sealed class LiveUpdateTests : IDisposable
+{
+    private readonly TestLibrary _library = new();
+    private readonly LibraryService _service;
+    private volatile LibrarySnapshot? _last;
+
+    public LiveUpdateTests()
+    {
+        _library.AddSong("first.xrns", 100);
+        _service = new LibraryService(_library.Database);
+        _service.Changed += s => { if (_last is null || s.Version > _last.Version) _last = s; };
+        _service.SetScope(_library.Music, ["User Library"]);
+        _service.Start();
+    }
+
+    public void Dispose() { _service.Dispose(); _library.Dispose(); }
+
+    private SongEntry? Find(string relative) => _last?.Songs.FirstOrDefault(s => !s.Song.IsMissing && s.Song.Path == _library.File(relative));
+
+    [Fact]
+    public async Task Every_kind_of_change_appears_within_three_seconds()
+    {
+        await TestLibrary.WaitUntil(() => Find("first.xrns")?.Song.Bpm == 100);
+        var id = _library.Mark("first.xrns");
+
+        _library.AddSong(@"New folder\second.xrns", 110);
+        await TestLibrary.WaitUntil(() => Find(@"New folder\second.xrns")?.Song.Bpm == 110);
+        Assert.Contains(_library.File("New folder"), _last!.Folders);
+
+        TestLibrary.WriteSong(_library.File("first.xrns"), 133, "changed");
+        await TestLibrary.WaitUntil(() => Find("first.xrns")?.Song.Bpm == 133);
+
+        File.Move(_library.File("first.xrns"), _library.File("renamed.xrns"));
+        await TestLibrary.WaitUntil(() => Find("renamed.xrns") is not null);
+        File.Move(_library.File("renamed.xrns"), _library.File(@"New folder\moved.xrns"));
+        await TestLibrary.WaitUntil(() => Find(@"New folder\moved.xrns") is not null);
+        _library.AssertMarked(id, @"New folder\moved.xrns", "first.xrns");
+
+        Directory.Move(_library.File("New folder"), _library.File("Renamed folder"));
+        await TestLibrary.WaitUntil(() => Find(@"Renamed folder\moved.xrns") is not null && Find(@"Renamed folder\second.xrns") is not null);
+
+        _library.AddWav(@"Renamed folder\moved.wav");
+        await TestLibrary.WaitUntil(() => Find(@"Renamed folder\moved.xrns")?.WavState == WavState.Ready);
+        File.Delete(_library.File(@"Renamed folder\moved.wav"));
+        await TestLibrary.WaitUntil(() => Find(@"Renamed folder\moved.xrns")?.WavState == WavState.None);
+
+        File.Delete(_library.File(@"Renamed folder\second.xrns"));
+        await TestLibrary.WaitUntil(() => Find(@"Renamed folder\second.xrns") is null && _last!.Songs.Count(s => s.Song.IsMissing) == 1);
+    }
+
+    [Fact]
+    public async Task Song_replaced_with_a_gap_is_never_shown_as_missing()
+    {
+        await TestLibrary.WaitUntil(() => Find("first.xrns")?.Song.Bpm == 100);
+        var id = _library.Mark("first.xrns");
+        var wasMissing = false;
+        _service.Changed += s => wasMissing |= s.Songs.Any(e => e.Song.IsMissing);
+        File.Delete(_library.File("first.xrns"));
+        await Task.Delay(700, TestContext.Current.CancellationToken);
+        _library.AddSong("first.xrns", 150);
+        await TestLibrary.WaitUntil(() => Find("first.xrns")?.Song.Bpm == 150);
+        Assert.False(wasMissing);
+        _library.AssertMarked(id, "first.xrns", "first.xrns");
+    }
+
+    [Fact]
+    public async Task Locked_file_is_listed_and_read_when_released()
+    {
+        await TestLibrary.WaitUntil(() => Find("first.xrns") is not null);
+        var path = _library.AddSong("prepared.tmp", 77);
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete))
+        {
+            File.Move(path, _library.File("locked.xrns"));
+            await TestLibrary.WaitUntil(() => Find("locked.xrns") is not null);
+            Assert.Null(Find("locked.xrns")!.Song.Bpm);
+        }
+        await TestLibrary.WaitUntil(() => Find("locked.xrns")?.Song.Bpm == 77);
+    }
+}

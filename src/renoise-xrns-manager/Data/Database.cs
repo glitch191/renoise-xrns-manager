@@ -1,0 +1,411 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+
+namespace RenoiseXrnsManager.Data;
+
+public sealed class DatabaseDamagedException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>
+/// SQLite storage. Every call opens a pooled connection, so the class can be used from any thread,
+/// and WAL mode plus the busy timeout let several processes write at the same time.
+/// </summary>
+public sealed class Database
+{
+    private const int SchemaVersion = 1;
+    public const int PaletteSize = 10;
+    private readonly string _connectionString;
+
+    public Database(string file)
+    {
+        FilePath = file;
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = file,
+            ForeignKeys = true,
+            DefaultTimeout = 30,
+        }.ToString();
+        try
+        {
+            using var connection = Open();
+            CheckIntegrity(connection);
+            Execute(connection, "PRAGMA journal_mode=WAL");
+            Migrate(connection);
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode is 11 or 26) // SQLITE_CORRUPT, SQLITE_NOTADB
+        {
+            SqliteConnection.ClearAllPools();
+            throw new DatabaseDamagedException("The library database is damaged.", e);
+        }
+        catch (DatabaseDamagedException)
+        {
+            SqliteConnection.ClearAllPools();
+            throw;
+        }
+    }
+
+    public string FilePath { get; }
+
+    private SqliteConnection Open()
+    {
+        var connection = new SqliteConnection(_connectionString);
+        try
+        {
+            connection.Open();
+            Execute(connection, "PRAGMA synchronous=NORMAL");
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    private static void CheckIntegrity(SqliteConnection connection)
+    {
+        using var command = Command(connection, "PRAGMA quick_check(1)");
+        var result = command.ExecuteScalar() as string;
+        if (result != "ok") throw new DatabaseDamagedException("The library database is damaged: " + result);
+    }
+
+    private static void Migrate(SqliteConnection connection)
+    {
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var version = Convert.ToInt32(Command(connection, "PRAGMA user_version").ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (version > SchemaVersion)
+            throw new InvalidOperationException("The library was created by a newer version of the application. Update the application to open it.");
+        if (version < 1)
+        {
+            Execute(connection, """
+                CREATE TABLE songs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL,
+                    path_key TEXT NOT NULL UNIQUE,
+                    file_id TEXT NOT NULL DEFAULT '',
+                    size INTEGER NOT NULL,
+                    modified_utc INTEGER NOT NULL,
+                    created_utc INTEGER NOT NULL,
+                    sha256 TEXT,
+                    bpm REAL,
+                    read_error TEXT,
+                    status INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    missing_since_utc INTEGER
+                );
+                CREATE TABLE tags (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    name_key TEXT NOT NULL UNIQUE,
+                    color INTEGER NOT NULL
+                );
+                CREATE TABLE song_tags (
+                    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+                    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    PRIMARY KEY (song_id, tag_id)
+                ) WITHOUT ROWID;
+                CREATE INDEX song_tags_by_tag ON song_tags(tag_id);
+                CREATE TABLE match_candidates (
+                    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+                    missing_song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+                    PRIMARY KEY (song_id, missing_song_id)
+                ) WITHOUT ROWID;
+                """);
+            Execute(connection, $"PRAGMA user_version={SchemaVersion}");
+        }
+        transaction.Commit();
+    }
+
+    // Songs
+
+    /// <summary>SQLite only folds ASCII case, so a key folded by .NET is stored next to the path.</summary>
+    public static string PathKey(string path) => path.ToUpperInvariant();
+
+    public List<Song> GetSongs()
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        var tags = new Dictionary<long, List<long>>();
+        using (var reader = Command(connection, "SELECT song_id, tag_id FROM song_tags").ExecuteReader())
+            while (reader.Read())
+            {
+                if (!tags.TryGetValue(reader.GetInt64(0), out var list)) tags[reader.GetInt64(0)] = list = [];
+                list.Add(reader.GetInt64(1));
+            }
+        var songs = new List<Song>();
+        using (var reader = Command(connection, """
+            SELECT id, path, file_id, size, modified_utc, created_utc, sha256, bpm, read_error, status, note, missing_since_utc FROM songs
+            """).ExecuteReader())
+            while (reader.Read())
+            {
+                var id = reader.GetInt64(0);
+                songs.Add(new Song
+                {
+                    Id = id,
+                    Path = reader.GetString(1),
+                    FileId = reader.GetString(2),
+                    Size = reader.GetInt64(3),
+                    ModifiedUtc = Utc(reader.GetInt64(4)),
+                    CreatedUtc = Utc(reader.GetInt64(5)),
+                    Sha256 = reader.IsDBNull(6) ? null : reader.GetString(6),
+                    Bpm = reader.IsDBNull(7) ? null : reader.GetDouble(7),
+                    ReadError = reader.IsDBNull(8) ? null : reader.GetString(8),
+                    Status = (SongStatus)reader.GetInt32(9),
+                    Note = reader.GetString(10),
+                    MissingSinceUtc = reader.IsDBNull(11) ? null : Utc(reader.GetInt64(11)),
+                    TagIds = tags.TryGetValue(id, out var list) ? list : [],
+                });
+            }
+        return songs;
+    }
+
+    public Song? FindByPath(string path)
+    {
+        var key = PathKey(path);
+        return GetSongs().FirstOrDefault(s => PathKey(s.Path) == key);
+    }
+
+    /// <summary>Applies the result of a scan in one transaction. User data (status, tags, note) is never touched here.</summary>
+    public void ApplyScan(IReadOnlyCollection<Song> updated, IReadOnlyCollection<Song> added, IReadOnlyDictionary<string, IReadOnlyList<long>> candidatesByPath)
+    {
+        if (updated.Count == 0 && added.Count == 0) return;
+        InTransaction(connection =>
+        {
+            // Records may exchange paths, so the unique keys are released first.
+            foreach (var song in updated)
+                Execute(connection, "UPDATE songs SET path_key = '*' || id WHERE id = $id", ("$id", song.Id));
+            foreach (var song in updated)
+            {
+                Execute(connection, """
+                    UPDATE songs SET path=$path, path_key=$key, file_id=$file, size=$size, modified_utc=$modified,
+                        created_utc=$created, sha256=$sha, bpm=$bpm, read_error=$error, missing_since_utc=$missing
+                    WHERE id=$id
+                    """, [("$id", song.Id), .. SongParameters(song)]);
+                if (!song.IsMissing)
+                    Execute(connection, "DELETE FROM match_candidates WHERE missing_song_id=$id", ("$id", song.Id));
+            }
+            foreach (var song in added)
+            {
+                Execute(connection, """
+                    INSERT INTO songs (path, path_key, file_id, size, modified_utc, created_utc, sha256, bpm, read_error, missing_since_utc)
+                    VALUES ($path, $key, $file, $size, $modified, $created, $sha, $bpm, $error, $missing)
+                    ON CONFLICT (path_key) DO NOTHING
+                    """, SongParameters(song));
+                if (!candidatesByPath.TryGetValue(song.Path, out var candidates)) continue;
+                foreach (var missing in candidates)
+                    Execute(connection, """
+                        INSERT OR IGNORE INTO match_candidates (song_id, missing_song_id)
+                        SELECT id, $missing FROM songs WHERE path_key=$key
+                        """, ("$missing", missing), ("$key", PathKey(song.Path)));
+            }
+        });
+    }
+
+    private static (string, object?)[] SongParameters(Song song) =>
+    [
+        // A missing song keeps its last path for display, but another file may use that path now.
+        ("$path", song.Path), ("$key", song.IsMissing ? "*" + song.Id : PathKey(song.Path)), ("$file", song.FileId), ("$size", song.Size),
+        ("$modified", song.ModifiedUtc.Ticks), ("$created", song.CreatedUtc.Ticks), ("$sha", song.Sha256),
+        ("$bpm", song.Bpm), ("$error", song.ReadError), ("$missing", song.MissingSinceUtc?.Ticks),
+    ];
+
+    /// <summary>Stores what was read from the file, unless the file changed again in the meantime.</summary>
+    public void SetContentInfo(Song read, string? sha256, double? bpm, string? readError) => InTransaction(connection =>
+        Execute(connection, """
+            UPDATE songs SET sha256=$sha, bpm=$bpm, read_error=$error
+            WHERE id=$id AND size=$size AND modified_utc=$modified
+            """, ("$sha", sha256), ("$bpm", bpm), ("$error", readError), ("$id", read.Id), ("$size", read.Size), ("$modified", read.ModifiedUtc.Ticks)));
+
+    public void SetStatus(IReadOnlyDictionary<long, SongStatus> statuses) => InTransaction(connection =>
+    {
+        foreach (var (id, status) in statuses)
+            Execute(connection, "UPDATE songs SET status=$status WHERE id=$id", ("$status", (int)status), ("$id", id));
+    });
+
+    public bool SetStatusByPath(string path, SongStatus status)
+    {
+        var changed = 0;
+        InTransaction(connection => changed = Execute(connection,
+            "UPDATE songs SET status=$status WHERE path_key=$key", ("$status", (int)status), ("$key", PathKey(path))));
+        return changed > 0;
+    }
+
+    public void SetNote(long id, string note) => InTransaction(connection =>
+        Execute(connection, "UPDATE songs SET note=$note WHERE id=$id", ("$note", note), ("$id", id)));
+
+    public void DeleteMissingSongs(IEnumerable<long> ids) => InTransaction(connection =>
+    {
+        foreach (var id in ids)
+            Execute(connection, "DELETE FROM songs WHERE id=$id AND missing_since_utc IS NOT NULL", ("$id", id));
+    });
+
+    // Matches
+
+    public List<MatchCandidate> GetMatchCandidates()
+    {
+        using var connection = Open();
+        using var reader = Command(connection, "SELECT song_id, missing_song_id FROM match_candidates").ExecuteReader();
+        var result = new List<MatchCandidate>();
+        while (reader.Read()) result.Add(new MatchCandidate(reader.GetInt64(0), reader.GetInt64(1)));
+        return result;
+    }
+
+    /// <summary>
+    /// The user decided what the song at a new path is. With a missing song: that record takes over the file and
+    /// receives the tags already given to the new record. Without: the new record stays a new song.
+    /// </summary>
+    public void ResolveMatch(long songId, long? missingSongId) => InTransaction(connection =>
+    {
+        if (missingSongId is { } missing)
+        {
+            Execute(connection, "INSERT OR IGNORE INTO song_tags (song_id, tag_id) SELECT $missing, tag_id FROM song_tags WHERE song_id=$id",
+                ("$missing", missing), ("$id", songId));
+            Execute(connection, """
+                UPDATE songs SET
+                    path=n.path, file_id=n.file_id, size=n.size, modified_utc=n.modified_utc, created_utc=n.created_utc,
+                    sha256=n.sha256, bpm=n.bpm, read_error=n.read_error, missing_since_utc=n.missing_since_utc, path_key='*' || songs.id,
+                    status=CASE WHEN n.status<>0 THEN n.status ELSE songs.status END,
+                    note=CASE WHEN n.note='' THEN songs.note WHEN songs.note='' THEN n.note ELSE songs.note || char(10) || n.note END
+                FROM (SELECT * FROM songs WHERE id=$id) AS n
+                WHERE songs.id=$missing
+                """, ("$missing", missing), ("$id", songId));
+            var path = (string)Command(connection, "SELECT path FROM songs WHERE id=$id", ("$id", songId)).ExecuteScalar()!;
+            Execute(connection, "DELETE FROM songs WHERE id=$id", ("$id", songId));
+            Execute(connection, "UPDATE songs SET path_key=$key WHERE id=$id", ("$key", PathKey(path)), ("$id", missing));
+            Execute(connection, "DELETE FROM match_candidates WHERE missing_song_id=$id", ("$id", missing));
+        }
+        Execute(connection, "DELETE FROM match_candidates WHERE song_id=$id", ("$id", songId));
+    });
+
+    // Tags
+
+    /// <summary>Trims the name and collapses inner white space.</summary>
+    public static string CleanTagName(string name) =>
+        string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    private static string TagKey(string name) => CleanTagName(name).ToUpperInvariant();
+
+    public List<Tag> GetTags()
+    {
+        using var connection = Open();
+        using var reader = Command(connection, "SELECT id, name, color FROM tags").ExecuteReader();
+        var result = new List<Tag>();
+        while (reader.Read()) result.Add(new Tag(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2)));
+        result.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
+        return result;
+    }
+
+    /// <summary>Returns the id of the tag, creating it if no tag has the same name apart from case and spaces.</summary>
+    public long GetOrCreateTag(string name)
+    {
+        var clean = CleanTagName(name);
+        if (clean.Length == 0) throw new ArgumentException("Enter a tag name.", nameof(name));
+        long id = 0;
+        InTransaction(connection =>
+        {
+            Execute(connection, """
+                INSERT INTO tags (name, name_key, color) VALUES ($name, $key, (SELECT COUNT(*) FROM tags) % $palette)
+                ON CONFLICT (name_key) DO NOTHING
+                """, ("$name", clean), ("$key", TagKey(clean)), ("$palette", PaletteSize));
+            id = (long)Command(connection, "SELECT id FROM tags WHERE name_key=$key", ("$key", TagKey(clean))).ExecuteScalar()!;
+        });
+        return id;
+    }
+
+    /// <summary>Replaces the tags of each song. Tags that no longer exist are skipped.</summary>
+    public void SetSongTags(IReadOnlyDictionary<long, IReadOnlyList<long>> tagsBySong) => InTransaction(connection =>
+    {
+        foreach (var (songId, tagIds) in tagsBySong)
+        {
+            Execute(connection, "DELETE FROM song_tags WHERE song_id=$id", ("$id", songId));
+            foreach (var tagId in tagIds)
+                Execute(connection, """
+                    INSERT OR IGNORE INTO song_tags (song_id, tag_id)
+                    SELECT songs.id, tags.id FROM songs, tags WHERE songs.id=$song AND tags.id=$tag
+                    """, ("$song", songId), ("$tag", tagId));
+        }
+    });
+
+    /// <summary>Renames a tag. Returns the id of the other tag when the name is already used; nothing is changed then.</summary>
+    public long? RenameTag(long id, string name)
+    {
+        var clean = CleanTagName(name);
+        if (clean.Length == 0) throw new ArgumentException("Enter a tag name.", nameof(name));
+        long? conflict = null;
+        InTransaction(connection =>
+        {
+            conflict = Command(connection, "SELECT id FROM tags WHERE name_key=$key AND id<>$id",
+                ("$key", TagKey(clean)), ("$id", id)).ExecuteScalar() as long?;
+            if (conflict is null)
+                Execute(connection, "UPDATE tags SET name=$name, name_key=$key WHERE id=$id",
+                    ("$name", clean), ("$key", TagKey(clean)), ("$id", id));
+        });
+        return conflict;
+    }
+
+    public void MergeTags(long sourceId, long targetId)
+    {
+        if (sourceId == targetId) return;
+        InTransaction(connection =>
+        {
+            Execute(connection, "INSERT OR IGNORE INTO song_tags (song_id, tag_id) SELECT song_id, $target FROM song_tags WHERE tag_id=$source",
+                ("$target", targetId), ("$source", sourceId));
+            Execute(connection, "DELETE FROM tags WHERE id=$source", ("$source", sourceId));
+        });
+    }
+
+    public void DeleteTag(long id) => InTransaction(connection => Execute(connection, "DELETE FROM tags WHERE id=$id", ("$id", id)));
+
+    public void SetTagColor(long id, int color) => InTransaction(connection =>
+        Execute(connection, "UPDATE tags SET color=$color WHERE id=$id", ("$color", color), ("$id", id)));
+
+    // Backup
+
+    /// <summary>Makes a consistent copy at most once per day and keeps the ten most recent copies.</summary>
+    public void BackupIfDue(string folder, DateTime today, int keep = 10)
+    {
+        Directory.CreateDirectory(folder);
+        var target = Path.Combine(folder, $"library-{today:yyyy-MM-dd}.db");
+        if (!File.Exists(target))
+        {
+            var temp = target + ".tmp";
+            File.Delete(temp);
+            using (var source = Open())
+            using (var copy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temp, Pooling = false }.ToString()))
+            {
+                copy.Open();
+                source.BackupDatabase(copy);
+                Execute(copy, "PRAGMA journal_mode=DELETE");
+            }
+            File.Move(temp, target);
+        }
+        foreach (var old in Directory.GetFiles(folder, "library-????-??-??.db").OrderDescending(StringComparer.Ordinal).Skip(keep))
+            File.Delete(old);
+    }
+
+    // Helpers
+
+    private static DateTime Utc(long ticks) => new(ticks, DateTimeKind.Utc);
+
+    private void InTransaction(Action<SqliteConnection> action)
+    {
+        using var connection = Open();
+        // An immediate transaction takes the write lock up front, so concurrent writers wait instead of failing.
+        using var transaction = connection.BeginTransaction(deferred: false);
+        action(connection);
+        transaction.Commit();
+    }
+
+    private static SqliteCommand Command(SqliteConnection connection, string sql, params (string Name, object? Value)[] parameters)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return command;
+    }
+
+    private static int Execute(SqliteConnection connection, string sql, params (string Name, object? Value)[] parameters)
+    {
+        using var command = Command(connection, sql, parameters);
+        return command.ExecuteNonQuery();
+    }
+}
