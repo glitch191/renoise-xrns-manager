@@ -1,0 +1,385 @@
+using System.Collections.ObjectModel;
+using System.Windows;
+using RenoiseXrnsManager.Audio;
+using RenoiseXrnsManager.Data;
+using RenoiseXrnsManager.Library;
+
+namespace RenoiseXrnsManager.Views;
+
+/// <summary>State of the main window. All members are used on the interface thread only.</summary>
+public sealed class MainViewModel : Observable
+{
+    private sealed record UndoStep(string Description, IReadOnlyDictionary<long, SongStatus>? Statuses, IReadOnlyDictionary<long, IReadOnlyList<long>>? Tags);
+
+    private readonly AppPaths _paths;
+    private readonly Stack<UndoStep> _undo = new();
+    private readonly Dictionary<long, SongItem> _songs = [];
+    private LibrarySnapshot? _snapshot;
+    private SongFilter _filter = new();
+    private string? _message;
+    private SongItem? _playing;
+
+    public MainViewModel(AppPaths paths, Settings settings, LibraryService library, AudioPlayer player)
+    {
+        _paths = paths;
+        Settings = settings;
+        Library = library;
+        Player = player;
+        foreach (var column in Columns) column.UserCollapsed = settings.CollapsedColumns.Contains((int)column.Status);
+        library.Changed += snapshot => Application.Current?.Dispatcher.BeginInvoke(() => Apply(snapshot));
+        player.StateChanged += () => Application.Current?.Dispatcher.BeginInvoke(OnPlayerStateChanged);
+        player.Failed += message => Application.Current?.Dispatcher.BeginInvoke(() => Message = message);
+    }
+
+    /// <summary>Raised around list changes so the view can keep selection and focus.</summary>
+    public event Action? BeforeRefresh;
+    public event Action? AfterRefresh;
+    public event Action? SelectionUpdated;
+
+    public Settings Settings { get; }
+    public LibraryService Library { get; }
+    public AudioPlayer Player { get; }
+    public StatusColumn[] Columns { get; } = [.. SongStatusInfo.All.Select(s => new StatusColumn(s))];
+    public BulkList<ListRow> Rows { get; } = [];
+    public ObservableCollection<FolderNode> Folders { get; } = [];
+    public IReadOnlyList<TagItem> Tags { get; private set; } = [];
+    public IReadOnlyList<MatchCandidate> Candidates => _snapshot?.Candidates ?? [];
+    public IReadOnlyCollection<SongItem> AllSongs => _songs.Values;
+
+    // Selection
+
+    public IReadOnlyList<SongItem> Selected { get; private set; } = [];
+    /// <summary>The song shown in the details panel, when exactly one is selected.</summary>
+    public SongItem? Current => Selected.Count == 1 ? Selected[0] : null;
+
+    public void SetSelection(IReadOnlyList<SongItem> songs)
+    {
+        if (Selected.SequenceEqual(songs)) return;
+        Selected = songs;
+        Raise(nameof(Selected));
+        Raise(nameof(Current));
+        SelectionUpdated?.Invoke();
+        if (Settings.AutoPlay && Current is { WavState: not WavState.None } song && song != _playing) Play(song);
+    }
+
+    public SongItem? Find(long id) => _songs.GetValueOrDefault(id);
+
+    // Views and filters
+
+    public bool IsListView
+    {
+        get => Settings.ListView;
+        set { if (Settings.ListView == value) return; Settings.ListView = value; Raise(); SaveSettings(); Refresh(); }
+    }
+
+    public bool GroupByTag
+    {
+        get => Settings.GroupByTag;
+        set { if (Settings.GroupByTag == value) return; Settings.GroupByTag = value; Raise(); SaveSettings(); Refresh(); }
+    }
+
+    public string SortColumn => Settings.SortColumn;
+    public bool SortDescending => Settings.SortDescending;
+
+    public void SortBy(string column)
+    {
+        Settings.SortDescending = Settings.SortColumn == column && !Settings.SortDescending;
+        Settings.SortColumn = column;
+        Raise(nameof(SortColumn));
+        SaveSettings();
+        Refresh();
+    }
+
+    public SongFilter Filter
+    {
+        get => _filter;
+        set
+        {
+            _filter = value;
+            Raise();
+            Raise(nameof(StatusFilterLabel));
+            Raise(nameof(TagFilterLabel));
+            Raise(nameof(WavFilterLabel));
+            Raise(nameof(IsNoWavFilter));
+            Refresh();
+        }
+    }
+
+    public string SearchText
+    {
+        get => _filter.Search;
+        set { if (_filter.Search != value) { Filter = _filter with { Search = value }; Raise(); } }
+    }
+
+    public string StatusFilterLabel => _filter.Statuses.Count switch
+    {
+        0 => "Status: any",
+        1 => "Status: " + _filter.Statuses.First().Label(),
+        var n => $"Status: {n} selected",
+    };
+
+    public string TagFilterLabel => _filter.Untagged ? "Tags: untagged" : _filter.Tags.Count switch
+    {
+        0 => "Tags: any",
+        1 => "Tag: " + (Tags.FirstOrDefault(t => _filter.Tags.Contains(t.Id))?.Name ?? "n/a"),
+        var n => $"Tags: {n} selected",
+    };
+
+    public string WavFilterLabel => _filter.Wav is { } state ? "WAV: " + SongItem.WavStateLabel(state) : "WAV: any";
+
+    public bool MissingFilter { get => _filter.Missing; set => Filter = _filter with { Missing = value }; }
+    public bool IsNoWavFilter
+    {
+        get => _filter.Wav == WavState.None;
+        set { if (value != IsNoWavFilter) Filter = _filter with { Wav = value ? WavState.None : null }; }
+    }
+    public int NoWavCount { get; private set; }
+    public string NoWavLabel => $"{NoWavCount} without WAV";
+    public int MissingCount { get; private set; }
+    public string MissingLabel => $"Missing ({MissingCount})";
+
+    public void ClearFilters()
+    {
+        Filter = new SongFilter();
+        Raise(nameof(SearchText));
+        Raise(nameof(MissingFilter));
+        SelectFolderNode(null);
+    }
+
+    // Texts
+
+    public string? Message { get => _message; set { _message = value; Raise(); Raise(nameof(HasMessage)); } }
+    public bool HasMessage => !string.IsNullOrEmpty(_message);
+    public string? FolderProblem { get; private set; }
+    public string Summary { get; private set; } = "";
+    public string? EmptyText { get; private set; }
+    public bool IsEmpty => EmptyText is not null;
+
+    // Updates
+
+    private void Apply(LibrarySnapshot snapshot)
+    {
+        if (_snapshot is not null && snapshot.Version <= _snapshot.Version) return;
+        _snapshot = snapshot;
+        var root = snapshot.Root ?? "";
+        var tags = snapshot.Tags.Select(t => new TagItem(t.Id, t.Name, t.Color)).ToList();
+        if (!tags.SequenceEqual(Tags)) { Tags = tags; Raise(nameof(Tags)); }
+        var tagById = Tags.ToDictionary(t => t.Id);
+        var open = snapshot.Candidates.Select(c => c.SongId).ToHashSet();
+
+        var seen = new HashSet<long>();
+        foreach (var entry in snapshot.Songs)
+        {
+            seen.Add(entry.Song.Id);
+            var songTags = entry.Song.TagIds.Select(id => tagById.GetValueOrDefault(id)).OfType<TagItem>()
+                .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            if (!_songs.TryGetValue(entry.Song.Id, out var item)) _songs[entry.Song.Id] = item = new SongItem(entry, root, songTags);
+            item.Update(entry, root, songTags, open.Contains(entry.Song.Id));
+        }
+        foreach (var id in _songs.Keys.Where(id => !seen.Contains(id)).ToList()) _songs.Remove(id);
+
+        FolderProblem = snapshot.Root is not null && !snapshot.RootExists
+            ? $"The music folder is not available: {snapshot.Root}. Reconnect the drive or choose another folder in Settings. The list is empty until then, nothing was deleted."
+            : null;
+        Raise(nameof(FolderProblem));
+        if (_filter.Tags.Any(id => !tagById.ContainsKey(id)))
+            _filter = _filter with { Tags = _filter.Tags.Where(tagById.ContainsKey).ToHashSet() };
+        Raise(nameof(TagFilterLabel));
+        UpdateFolders(snapshot);
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        if (_snapshot is null) return;
+        BeforeRefresh?.Invoke();
+
+        var visible = Sort(_songs.Values.Where(s => _filter.Matches(s.Entry))).ToList();
+        foreach (var column in Columns)
+        {
+            var songs = visible.Where(s => s.Status == column.Status).ToList();
+            column.Items.Sync(IsListView ? [] : songs);
+            column.Count = songs.Count;
+        }
+        Rows.Sync(IsListView ? BuildRows(visible) : []);
+
+        var present = _songs.Values.Count(s => !s.Song.IsMissing);
+        NoWavCount = _songs.Values.Count(s => !s.Song.IsMissing && s.WavState == WavState.None);
+        MissingCount = _songs.Count - present;
+        Raise(nameof(NoWavLabel));
+        Raise(nameof(MissingLabel));
+        Summary = (_filter.IsActive ? $"{visible.Count} of {present} songs" : $"{present} songs")
+            + (_snapshot.PendingReads > 0 ? $", reading {_snapshot.PendingReads}" : "");
+        Raise(nameof(Summary));
+        EmptyText = visible.Count > 0 || _snapshot.Root is null || !_snapshot.RootExists ? null
+            : _filter.Missing ? "No song is missing."
+            : _filter.IsActive ? "No song matches the filters. Use Clear filters to see all songs."
+            : "This folder contains no .xrns file yet. Save a song there from Renoise, or choose another folder in Settings.";
+        Raise(nameof(EmptyText));
+        Raise(nameof(IsEmpty));
+
+        AfterRefresh?.Invoke();
+        SelectionUpdated?.Invoke();
+    }
+
+    private IEnumerable<SongItem> Sort(IEnumerable<SongItem> songs)
+    {
+        var byName = StringComparer.CurrentCultureIgnoreCase;
+        IOrderedEnumerable<SongItem> By<T>(Func<SongItem, T> key) => SortDescending ? songs.OrderByDescending(key) : songs.OrderBy(key);
+        var sorted = SortColumn switch
+        {
+            "Date" => By(s => s.Song.ModifiedUtc),
+            "BPM" => By(s => s.Song.Bpm ?? -1),
+            "Status" => By(s => s.Song.Status),
+            _ => SortDescending ? songs.OrderByDescending(s => s.Name, byName) : songs.OrderBy(s => s.Name, byName),
+        };
+        return sorted.ThenBy(s => s.Name, byName).ThenBy(s => s.Id);
+    }
+
+    private List<ListRow> BuildRows(List<SongItem> songs)
+    {
+        if (!GroupByTag) return songs.Select(s => new ListRow(0, "", 0, s)).ToList();
+        var rows = new List<ListRow>();
+        foreach (var tag in Tags) AddGroup(tag.Id, tag.Name, songs.Where(s => s.Song.TagIds.Contains(tag.Id)).ToList());
+        AddGroup(-1, "Untagged", songs.Where(s => s.Song.TagIds.Count == 0).ToList());
+        return rows;
+
+        void AddGroup(long id, string title, List<SongItem> members)
+        {
+            if (members.Count == 0) return;
+            rows.Add(new ListRow(id, title, members.Count, null));
+            rows.AddRange(members.Select(s => new ListRow(id, "", 0, s)));
+        }
+    }
+
+    // Folder tree
+
+    private void UpdateFolders(LibrarySnapshot snapshot)
+    {
+        if (snapshot.Root is null) { Folders.Clear(); return; }
+        if (Folders.Count == 0 || Folders[0].Path != snapshot.Root)
+        {
+            Folders.Clear();
+            Folders.Add(new FolderNode(snapshot.Root, Path.GetFileName(snapshot.Root) is { Length: > 0 } name ? name : snapshot.Root) { IsExpanded = true });
+        }
+        var children = snapshot.Folders.ToLookup(f => Path.GetDirectoryName(f)!, StringComparer.OrdinalIgnoreCase);
+        var songFolders = snapshot.Songs.Where(s => !s.Song.IsMissing).GroupBy(s => Path.GetDirectoryName(s.Song.Path)!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        UpdateNode(Folders[0]);
+        if (_filter.Folder is { } folder && !snapshot.Folders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+            _filter = _filter with { Folder = null }; // the filtered folder was removed or renamed
+
+        int UpdateNode(FolderNode node)
+        {
+            var wanted = children[node.Path].OrderBy(Path.GetFileName, StringComparer.CurrentCultureIgnoreCase).ToList();
+            for (var i = node.Children.Count - 1; i >= 0; i--)
+                if (!wanted.Contains(node.Children[i].Path)) node.Children.RemoveAt(i);
+            for (var i = 0; i < wanted.Count; i++)
+                if (i >= node.Children.Count || node.Children[i].Path != wanted[i])
+                    node.Children.Insert(i, new FolderNode(wanted[i], Path.GetFileName(wanted[i])));
+            return node.Count = songFolders.GetValueOrDefault(node.Path) + node.Children.Sum(UpdateNode);
+        }
+    }
+
+    /// <summary>Shows only one folder and its sub folders. The music folder itself shows everything.</summary>
+    public void FilterFolder(FolderNode node)
+    {
+        var folder = node == Folders.FirstOrDefault() ? null : node.Path;
+        if (_filter.Folder != folder) Filter = _filter with { Folder = folder };
+    }
+
+    private void SelectFolderNode(string? path)
+    {
+        if (path is null && Folders.Count > 0) Folders[0].IsSelected = true;
+    }
+
+    // Changes made by the user
+
+    public async Task SetStatusAsync(IReadOnlyList<SongItem> songs, SongStatus status)
+    {
+        var changed = songs.Where(s => s.Status != status).ToList();
+        if (changed.Count == 0) return;
+        _undo.Push(new UndoStep($"status of {Describe(changed)}", changed.ToDictionary(s => s.Id, s => s.Status), null));
+        var update = changed.ToDictionary(s => s.Id, _ => status);
+        await Library.UpdateAsync(db => db.SetStatus(update));
+    }
+
+    public Task AddTagAsync(IReadOnlyList<SongItem> songs, string name) => ChangeTagsAsync(songs, db => db.GetOrCreateTag(name), true);
+    public Task AddTagAsync(IReadOnlyList<SongItem> songs, long tagId) => ChangeTagsAsync(songs, _ => tagId, true);
+    public Task RemoveTagAsync(IReadOnlyList<SongItem> songs, long tagId) => ChangeTagsAsync(songs, _ => tagId, false);
+
+    private async Task ChangeTagsAsync(IReadOnlyList<SongItem> songs, Func<Database, long> getTag, bool add)
+    {
+        var before = songs.ToDictionary(s => s.Id, s => s.Song.TagIds);
+        if (before.Count == 0) return;
+        _undo.Push(new UndoStep($"tags of {Describe(songs)}", null, before));
+        await Library.UpdateAsync(db =>
+        {
+            var tag = getTag(db);
+            db.SetSongTags(before.ToDictionary(p => p.Key, p =>
+                (IReadOnlyList<long>)(add ? [.. p.Value.Where(t => t != tag), tag] : [.. p.Value.Where(t => t != tag)])));
+        });
+    }
+
+    /// <summary>Returns the songs that were restored.</summary>
+    public async Task<IReadOnlyList<long>> UndoAsync()
+    {
+        if (!_undo.TryPop(out var step)) { Message = "Nothing to undo."; return []; }
+        await Library.UpdateAsync(db =>
+        {
+            if (step.Statuses is not null) db.SetStatus(step.Statuses);
+            if (step.Tags is not null) db.SetSongTags(step.Tags);
+        });
+        Message = "Undone: " + step.Description + ".";
+        return [.. (step.Statuses?.Keys ?? step.Tags!.Keys)];
+    }
+
+    private static string Describe(IReadOnlyList<SongItem> songs) => songs.Count == 1 ? $"\"{songs[0].Name}\"" : $"{songs.Count} songs";
+
+    public void SaveSettings()
+    {
+        try { Settings.Save(_paths); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Error("Saving settings", e); }
+    }
+
+    // Playback
+
+    public SongItem? Playing => _playing;
+    public PlayerState PlayerState => Player.State;
+
+    public void Play(SongItem song)
+    {
+        if (song.Entry.Wav is not { } wav)
+        {
+            Message = $"\"{song.Name}\" has no WAV to play.";
+            return;
+        }
+        SetPlaying(song);
+        _ = Player.PlayAsync(wav.Path);
+    }
+
+    /// <summary>Space: plays the selected song, or pauses and resumes it when it is already the loaded one.</summary>
+    public void PlayOrPause()
+    {
+        if (_playing is not null && (Current is null || Current == _playing) && Player.State != PlayerState.Stopped) _ = Player.TogglePauseAsync();
+        else if (Current is { } song) Play(song);
+        else Message = Selected.Count > 1 ? "Select a single song to play it." : "Select a song to play it.";
+    }
+
+    private void SetPlaying(SongItem? song)
+    {
+        if (_playing is not null) _playing.IsPlaying = false;
+        _playing = song;
+        if (song is not null) song.IsPlaying = true;
+        Raise(nameof(Playing));
+    }
+
+    private void OnPlayerStateChanged()
+    {
+        // Songs can be skipped faster than the device follows, so the loaded file decides.
+        var file = Player.File;
+        var song = file is null ? null : _songs.Values.FirstOrDefault(s => string.Equals(s.Entry.Wav?.Path, file, StringComparison.OrdinalIgnoreCase));
+        if (song != _playing) SetPlaying(song);
+        Raise(nameof(PlayerState));
+    }
+}

@@ -1,0 +1,22 @@
+<UserControl x:Class="RenoiseXrnsManager.Views.TagEntryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel>
+    <TextBox x:Name="Input" Tag="Type a tag name" TextChanged="OnTextChanged" PreviewKeyDown="OnKey" AutomationProperties.Name="Tag name"/>
+    <ListBox x:Name="Choices" Height="260" Margin="0,8,0,8" Focusable="False" PreviewMouseLeftButtonUp="OnClick">
+      <ListBox.ItemContainerStyle>
+        <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Focusable" Value="False"/></Style>
+      </ListBox.ItemContainerStyle>
+      <ListBox.ItemTemplate>
+        <DataTemplate>
+          <DockPanel>
+            <Rectangle Width="10" Height="10" Fill="{Binding Brush}" Margin="0,1,8,0" VerticalAlignment="Center"/>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding State}" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
+          </DockPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Text="Enter adds or removes the highlighted tag. Up and Down choose another one. Esc closes."/>
+  </StackPanel>
+</UserControl>

@@ -1,0 +1,53 @@
+<UserControl x:Class="RenoiseXrnsManager.Views.DetailsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+    <StackPanel Margin="12,8,12,12">
+      <TextBlock x:Name="EmptyText" Text="Select a song to see its details." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+      <StackPanel x:Name="Body">
+        <TextBlock x:Name="TitleText" Style="{StaticResource Heading}"/>
+
+        <Border x:Name="WarningBox" BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}" Padding="8" Margin="0,8,0,0">
+          <TextBlock x:Name="WarningText" TextWrapping="Wrap" Foreground="{StaticResource WarningBrush}"/>
+        </Border>
+
+        <Border x:Name="MatchBox" BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}" Padding="8" Margin="0,8,0,0">
+          <StackPanel>
+            <TextBlock TextWrapping="Wrap" Text="This file may be a song that was renamed or moved. Which one is it?"/>
+            <StackPanel x:Name="MatchList" Margin="0,8,0,0"/>
+            <Button x:Name="NewSongButton" Content="It is a new song" Click="OnNewSong"/>
+          </StackPanel>
+        </Border>
+
+        <Grid x:Name="Facts" Margin="0,8,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+          <Grid.Resources><Style TargetType="TextBlock"><Setter Property="Margin" Value="0,2"/><Setter Property="TextWrapping" Value="Wrap"/></Style></Grid.Resources>
+          <TextBlock Text="Folder" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="FolderText" Grid.Column="1"/>
+          <TextBlock Grid.Row="1" Text="Modified" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="ModifiedText" Grid.Row="1" Grid.Column="1"/>
+          <TextBlock Grid.Row="2" Text="Size" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="SizeText" Grid.Row="2" Grid.Column="1"/>
+          <TextBlock Grid.Row="3" Text="BPM" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="BpmText" Grid.Row="3" Grid.Column="1"/>
+          <TextBlock Grid.Row="4" Text="WAV" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="WavText" Grid.Row="4" Grid.Column="1"/>
+        </Grid>
+
+        <TextBlock Text="Status" Style="{StaticResource SectionLabel}"/>
+        <ComboBox x:Name="StatusBox" SelectionChanged="OnStatusChosen" AutomationProperties.Name="Status"/>
+
+        <TextBlock Text="Tags" Style="{StaticResource SectionLabel}"/>
+        <WrapPanel x:Name="TagList"/>
+        <Button Content="Edit tags (T)" HorizontalAlignment="Left" Margin="0,4,0,0" Click="OnEditTags"/>
+
+        <StackPanel x:Name="NoteArea">
+          <TextBlock Text="Note" Style="{StaticResource SectionLabel}"/>
+          <TextBox x:Name="NoteBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
+                   Tag="Saved automatically" TextChanged="OnNoteChanged" LostKeyboardFocus="OnNoteLostFocus" AutomationProperties.Name="Note"/>
+        </StackPanel>
+
+        <WrapPanel Margin="0,16,0,0">
+          <Button x:Name="OpenButton" Content="Open in Renoise" Margin="0,0,8,8" Click="OnOpen" ToolTip="Open with the application associated with .xrns files (Enter)"/>
+          <Button x:Name="RemoveButton" Content="Remove from library" Margin="0,0,8,8" Click="OnRemove" ToolTip="Delete the status, tags and note of this missing file"/>
+        </WrapPanel>
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

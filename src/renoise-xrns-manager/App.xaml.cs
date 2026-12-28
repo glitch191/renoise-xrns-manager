@@ -1,0 +1,89 @@
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using RenoiseXrnsManager.Audio;
+using RenoiseXrnsManager.Data;
+using RenoiseXrnsManager.Library;
+using RenoiseXrnsManager.Shell;
+using RenoiseXrnsManager.Views;
+
+namespace RenoiseXrnsManager;
+
+public partial class App : Application
+{
+    private readonly AppPaths _paths;
+    private readonly AppInstance _instance;
+    private readonly Settings _settings;
+    private readonly LibraryService _library;
+    private readonly AudioPlayer _player = new();
+    private TrayIcon? _tray;
+    private MainWindow? _window;
+
+    public App(AppPaths paths, AppInstance instance, Database database)
+    {
+        InitializeComponent();
+        _paths = paths;
+        _instance = instance;
+        _settings = Settings.Load(paths);
+        _library = new LibraryService(database);
+    }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        DispatcherUnhandledException += (_, args) =>
+        {
+            Log.Error("Interface", args.Exception);
+            if (_window?.DataContext is not MainViewModel vm) return;
+            vm.Message = "Something went wrong: " + args.Exception.Message + " Details are in app.log in the data folder.";
+            args.Handled = true;
+        };
+        // WPF animations run at 60 frames per second unless told otherwise.
+        Timeline.DesiredFrameRateProperty.OverrideMetadata(typeof(Timeline), new FrameworkPropertyMetadata(DiagnosticsView.GetScreenFrequency(null)));
+
+        ApplyZoom(_settings.Zoom);
+        _player.Volume = (float)_settings.Volume;
+        var vm = new MainViewModel(_paths, _settings, _library, _player);
+        _window = new MainWindow(vm, _paths);
+        MainWindow = _window;
+        _window.QuitRequested += Quit;
+        _instance.Listen(() => Dispatcher.BeginInvoke(_window.BringToFront), () => _ = _library.RefreshAsync());
+        UpdateTray();
+        _window.CloseBehaviorChanged += UpdateTray;
+        _window.Show();
+
+        _library.SetScope(_settings.MusicFolder, _settings.ExcludedFolders);
+        _library.Start();
+        Task.Run(() =>
+        {
+            try { _library.Database.BackupIfDue(_paths.BackupDir, DateTime.Today); }
+            catch (Exception ex) { Log.Error("Backing up the library", ex); }
+        });
+    }
+
+    public void ApplyZoom(double zoom)
+    {
+        var scale = new ScaleTransform(zoom, zoom);
+        scale.Freeze();
+        Resources["UiScale"] = scale;
+    }
+
+    private void UpdateTray()
+    {
+        if (_settings.CloseBehavior == CloseBehavior.KeepInNotificationArea)
+            _tray ??= new TrayIcon(() => _window!.BringToFront(), () => _window!.RequestQuit());
+        else
+        {
+            _tray?.Dispose();
+            _tray = null;
+        }
+    }
+
+    private void Quit()
+    {
+        _tray?.Dispose();
+        _player.Dispose();
+        _library.Dispose();
+        Shutdown();
+    }
+}

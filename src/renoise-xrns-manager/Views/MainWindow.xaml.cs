@@ -1,0 +1,726 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using RenoiseXrnsManager.Audio;
+using RenoiseXrnsManager.Data;
+using RenoiseXrnsManager.Library;
+
+namespace RenoiseXrnsManager.Views;
+
+public partial class MainWindow : Window
+{
+    /// <summary>Widths without zoom: 1360 is 1700 physical pixels at 125%.</summary>
+    private const double WideLayout = 1360;
+    private const string DragFormat = "renoise-xrns-manager/songs";
+
+    private readonly MainViewModel _vm;
+    private readonly AppPaths _paths;
+    private readonly DialogHost _dialogs;
+    private readonly DispatcherTimer _positionTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private readonly DispatcherTimer _messageTimer = new() { Interval = TimeSpan.FromSeconds(12) };
+    private readonly List<SongListBox> _lists = [];
+    private bool _syncingSelection, _updatingSlider, _draggingSlider, _quitting, _adapting;
+    private bool _narrowFolders, _narrowDetails; // choices in a narrow window are not remembered
+    private int _expandCounter;
+    private List<object> _keptSelection = [];
+    private object? _keptFocus;
+
+    public MainWindow(MainViewModel vm, AppPaths paths)
+    {
+        InitializeComponent();
+        _vm = vm;
+        _paths = paths;
+        _dialogs = new DialogHost(DialogLayer);
+        DataContext = vm;
+        SongMenu = CreateSongMenu();
+        vm.BeforeRefresh += RememberSelection;
+        vm.AfterRefresh += RestoreSelection;
+        vm.PropertyChanged += (_, e) => OnViewModelChanged(e.PropertyName);
+        Details.Attach(vm);
+        VolumeSlider.Value = vm.Settings.Volume;
+        AutoPlayBox.IsChecked = vm.Settings.AutoPlay;
+        _messageTimer.Tick += (_, _) => vm.Message = null;
+        _positionTimer.Tick += (_, _) => UpdatePosition();
+        PositionSlider.ValueChanged += OnPositionChanged;
+        PositionSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _draggingSlider = true));
+        PositionSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => { _draggingSlider = false; Seek(); }));
+        MainArea.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnAnyClick));
+        Root.SizeChanged += (_, _) => AdaptLayout();
+        SongArea.SizeChanged += (_, _) => { FitColumns(); ListColumns.Current.Adapt(SongArea.ActualWidth); };
+        Activated += (_, _) => vm.Library.RequestScan(); // safety net for drives that report no events
+        SourceInitialized += (_, _) => { UseDarkTitleBar(); RestorePlacement(); };
+        Loaded += OnLoaded;
+        OnViewModelChanged(nameof(vm.IsListView));
+        OnViewModelChanged(nameof(vm.SortColumn));
+    }
+
+    public event Action? QuitRequested;
+    public event Action? CloseBehaviorChanged;
+
+    public ContextMenu SongMenu { get; }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        FocusSongs();
+        if (_vm.Settings.MusicFolder is null) await ChooseFirstFolderAsync();
+    }
+
+    private void OnViewModelChanged(string? property)
+    {
+        switch (property)
+        {
+            case nameof(_vm.IsListView):
+                Board.Visibility = _vm.IsListView ? Visibility.Collapsed : Visibility.Visible;
+                ListArea.Visibility = _vm.IsListView ? Visibility.Visible : Visibility.Collapsed;
+                break;
+            case nameof(_vm.SortColumn):
+                foreach (var button in ListHeader.Children.OfType<Button>())
+                {
+                    var column = (string)button.Tag;
+                    button.Content = column == _vm.SortColumn ? column + (_vm.SortDescending ? " \u2193" : " \u2191") : column;
+                }
+                break;
+            case nameof(_vm.Message):
+                _messageTimer.Stop();
+                if (_vm.HasMessage) _messageTimer.Start();
+                break;
+            case nameof(_vm.PlayerState):
+                UpdatePlayer();
+                break;
+            case nameof(_vm.FolderProblem):
+                FolderProblemBar.Visibility = _vm.FolderProblem is null ? Visibility.Collapsed : Visibility.Visible;
+                break;
+        }
+    }
+
+    // Selection across the columns
+
+    private void OnSongListLoaded(object sender, RoutedEventArgs e)
+    {
+        var list = (SongListBox)sender;
+        if (_lists.Contains(list)) return;
+        _lists.Add(list);
+        list.SelectionChanged += (_, args) => OnListSelectionChanged(list, args);
+        list.OpenRequested += OpenSelected;
+        list.DragRequested += () =>
+        {
+            if (!_vm.IsListView && _vm.Selected.Count > 0)
+                DragDrop.DoDragDrop(list, new DataObject(DragFormat, true), DragDropEffects.Move);
+        };
+    }
+
+    private void OnListSelectionChanged(SongListBox list, SelectionChangedEventArgs e)
+    {
+        if (e.OriginalSource != list || _syncingSelection) return;
+        if (e.AddedItems.Count > 0 && !Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            _syncingSelection = true;
+            foreach (var other in _lists.Where(l => l != list)) other.UnselectAll();
+            _syncingSelection = false;
+        }
+        PublishSelection();
+    }
+
+    private void PublishSelection() => _vm.SetSelection(
+        _lists.SelectMany(l => l.SelectedItems.Cast<object>()).Select(SongListBox.SongOf).OfType<SongItem>().Distinct().ToList());
+
+    private void RememberSelection()
+    {
+        _keptSelection = _lists.SelectMany(l => l.SelectedItems.Cast<object>()).ToList();
+        _keptFocus = _lists.Select(l => l.FocusedItem).FirstOrDefault(i => i is not null);
+        _syncingSelection = true;
+    }
+
+    private void RestoreSelection()
+    {
+        _syncingSelection = false;
+        ApplySelection(_keptSelection, _keptFocus);
+    }
+
+    /// <summary>Selects songs wherever they are now, optionally giving one of them the focus.</summary>
+    private void ApplySelection(IReadOnlyList<object> wanted, object? focus)
+    {
+        var rows = wanted.OfType<ListRow>().ToHashSet();
+        var songs = wanted.Select(SongListBox.SongOf).OfType<SongItem>().ToHashSet();
+        _syncingSelection = true;
+        foreach (var list in _lists)
+        {
+            if (list.Items.Count == 0) { list.UnselectAll(); continue; }
+            var items = list.Items.Cast<object>().Where(i => i is ListRow row ? rows.Contains(row) : i is SongItem song && songs.Contains(song)).ToList();
+            if (list == SongTable)
+            {
+                // Rows change when grouping changes. Fall back to the first row of the song.
+                var covered = items.Select(SongListBox.SongOf).ToHashSet();
+                items.AddRange(songs.Where(s => !covered.Contains(s)).Select(s => _vm.Rows.FirstOrDefault(r => r.Song == s)).OfType<object>());
+            }
+            if (!list.SelectedItems.Cast<object>().ToHashSet().SetEquals(items)) list.SelectOnly(items);
+        }
+        _syncingSelection = false;
+        PublishSelection();
+        if (focus is not null) FocusSong(SongListBox.SongOf(focus), focus);
+    }
+
+    private void FocusSong(SongItem? song, object? item)
+    {
+        if (song is null) return;
+        foreach (var list in _lists)
+        {
+            var target = list == SongTable
+                ? (object?)_vm.Rows.FirstOrDefault(r => r.Equals(item)) ?? _vm.Rows.FirstOrDefault(r => r.Song == song)
+                : list.Items.Contains(song) ? song : null;
+            if (target is null) continue;
+            if (!Equals(list.FocusedItem, target)) list.FocusItem(target);
+            return;
+        }
+        FocusSongs();
+    }
+
+    public void SelectSongs(IReadOnlyList<long> ids)
+    {
+        var songs = ids.Select(_vm.Find).OfType<SongItem>().ToList<object>();
+        ApplySelection(songs, songs.FirstOrDefault());
+    }
+
+    /// <summary>Puts the keyboard focus on the selected song, or on the first one.</summary>
+    private void FocusSongs()
+    {
+        if (_vm.Selected.Count > 0 && _lists.Any(l => l.Items.Cast<object>().Any(i => SongListBox.SongOf(i) == _vm.Selected[0])))
+        {
+            FocusSong(_vm.Selected[0], null);
+            return;
+        }
+        var list = _lists.FirstOrDefault(l => l.IsVisible && l.Items.Count > 0);
+        if (list is null || !list.FocusItem(list.Items.Cast<object>().First(i => SongListBox.SongOf(i) is not null))) Focus();
+    }
+
+    // Changes
+
+    private async void ChangeStatus(SongStatus status)
+    {
+        var songs = _vm.Selected;
+        if (songs.Count == 0) { _vm.Message = "Select one or more songs first."; return; }
+        // On the board the song leaves its column, so the next one takes its place.
+        SongItem? next = null;
+        var column = _vm.IsListView ? null : _vm.Columns.First(c => c.Status == songs[^1].Status);
+        if (column is not null && column.Status != status)
+        {
+            var last = column.Items.IndexOf(songs[^1]);
+            next = column.Items.Skip(last + 1).FirstOrDefault(s => !songs.Contains(s)) ?? column.Items.Take(last).LastOrDefault(s => !songs.Contains(s));
+        }
+        await _vm.SetStatusAsync(songs, status);
+        SelectSongs(next is not null ? [next.Id] : [.. songs.Select(s => s.Id)]);
+    }
+
+    private async void Undo()
+    {
+        var songs = await _vm.UndoAsync();
+        if (songs.Count > 0) SelectSongs(songs);
+    }
+
+    public void EditTags()
+    {
+        if (_vm.Selected.Count == 0) { _vm.Message = "Select one or more songs first."; return; }
+        var view = new TagEntryView(_vm, _dialogs.CloseTop);
+        var title = _vm.Current is { } song ? $"Tags of {song.Name}" : $"Tags of {_vm.Selected.Count} songs";
+        _ = _dialogs.ShowAsync(title, view, 440, focus: view.InputBox);
+    }
+
+    public async void OpenSelected()
+    {
+        var songs = _vm.Selected.Where(s => !s.Song.IsMissing).ToList();
+        if (songs.Count == 0) return;
+        if (songs.Count > 1) { _vm.Message = "Select a single song to open it."; return; }
+        var path = songs[0].Song.Path;
+        var problem = await Task.Run(() =>
+        {
+            try
+            {
+                using var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                return null;
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+            {
+                Log.Error("Opening a song", e);
+                return "The song could not be opened. Check that Renoise is installed and associated with .xrns files. " + e.Message;
+            }
+        });
+        if (problem is not null) _vm.Message = problem;
+    }
+
+    private ContextMenu CreateSongMenu()
+    {
+        var menu = new ContextMenu();
+        MenuItem Add(string header, string gesture, Action action)
+        {
+            var item = new MenuItem { Header = header, InputGestureText = gesture };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+            return item;
+        }
+        var play = Add("Play or pause", "Space", _vm.PlayOrPause);
+        var open = Add("Open in Renoise", "Enter", OpenSelected);
+        Add("Edit tags", "T", EditTags);
+        menu.Items.Add(new Separator());
+        foreach (var status in SongStatusInfo.All) Add("Status: " + status.Label(), ((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture), () => ChangeStatus(status));
+        menu.Opened += (_, _) =>
+        {
+            play.IsEnabled = _vm.Current is { WavState: not WavState.None };
+            open.IsEnabled = _vm.Current is { Song.IsMissing: false };
+        };
+        return menu;
+    }
+
+    // Keyboard
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (e.Handled) return;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        e.Handled = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? OnControlKey(key) : !Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && OnPlainKey(key);
+    }
+
+    private bool OnControlKey(Key key)
+    {
+        switch (key)
+        {
+            case Key.OemPlus or Key.Add: StepZoom(1); return true;
+            case Key.OemMinus or Key.Subtract: StepZoom(-1); return true;
+            case Key.D0 or Key.NumPad0: SetZoom(Settings.DefaultZoom); return true;
+            case Key.D when Keyboard.Modifiers.HasFlag(ModifierKeys.Shift): DiagnosticsVisible = !DiagnosticsVisible; return true;
+        }
+        if (_dialogs.IsOpen) return false;
+        switch (key)
+        {
+            case Key.F: SearchBox.Focus(); SearchBox.SelectAll(); return true;
+            case Key.D1 or Key.NumPad1: _vm.IsListView = false; FocusSongs(); return true;
+            case Key.D2 or Key.NumPad2: _vm.IsListView = true; FocusSongs(); return true;
+            case Key.Z when !IsTyping: Undo(); return true;
+            case Key.Back when !IsTyping: _vm.ClearFilters(); return true;
+        }
+        return false;
+    }
+
+    private bool OnPlainKey(Key key)
+    {
+        if (key == Key.Escape)
+        {
+            if (_dialogs.IsOpen) { _dialogs.CancelTop(); return true; }
+            if (IsTyping) { FocusSongs(); return true; }
+            return false;
+        }
+        if (_dialogs.IsOpen) return false;
+        if (key == Key.F1) { ShowHelp(); return true; }
+        if (key == Key.Enter && SearchBox.IsKeyboardFocused) { FocusSongs(); return true; }
+        if (IsTyping || IsInPopup) return false;
+
+        var focused = Keyboard.FocusedElement;
+        var focusList = _lists.FirstOrDefault(l => l.IsKeyboardFocusWithin);
+        switch (key)
+        {
+            case Key.Space when focused is not ButtonBase: _vm.PlayOrPause(); return true;
+            case Key.Enter when focusList is not null: OpenSelected(); return true;
+            case Key.T: EditTags(); return true;
+            case >= Key.D0 and <= Key.D5: ChangeStatus((SongStatus)(key - Key.D0)); return true;
+            case >= Key.NumPad0 and <= Key.NumPad5: ChangeStatus((SongStatus)(key - Key.NumPad0)); return true;
+            case Key.Left or Key.Right when focusList is not null && focusList != SongTable: MoveToColumn(focusList, key == Key.Right ? 1 : -1); return true;
+        }
+        return false;
+    }
+
+    private static bool IsTyping => Keyboard.FocusedElement is TextBoxBase or ComboBox or ComboBoxItem or MenuItem;
+
+    private bool IsInPopup => Keyboard.FocusedElement is Visual visual && PresentationSource.FromVisual(visual) != PresentationSource.FromVisual(this);
+
+    private void MoveToColumn(SongListBox from, int direction)
+    {
+        var columns = _lists.Where(l => l != SongTable).OrderBy(l => ((StatusColumn)l.DataContext).Status).ToList();
+        var index = Math.Max(from.Items.IndexOf(from.FocusedItem ?? from.SelectedItem), 0);
+        for (var i = columns.IndexOf(from) + direction; i >= 0 && i < columns.Count; i += direction)
+        {
+            var list = columns[i];
+            if (!list.IsVisible || list.Items.Count == 0) continue;
+            var song = (SongItem)list.Items[Math.Min(index, list.Items.Count - 1)];
+            ApplySelection([song], song);
+            return;
+        }
+    }
+
+    protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
+    {
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            StepZoom(Math.Sign(e.Delta));
+            e.Handled = true;
+        }
+        base.OnPreviewMouseWheel(e);
+    }
+
+    /// <summary>After a click on a button the arrow keys and shortcuts go to the songs again.</summary>
+    private void OnAnyClick(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is ToggleButton { IsChecked: true } toggle && (toggle == StatusFilterButton || toggle == TagFilterButton || toggle == WavFilterButton)) return;
+        if (InputManager.Current.MostRecentInputDevice is MouseDevice)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (!_dialogs.IsOpen && !IsTyping && !IsInPopup) FocusSongs(); });
+    }
+
+    // Zoom and layout
+
+    public void StepZoom(int direction) => SetZoom(Math.Round(_vm.Settings.Zoom * 20 + direction) / 20);
+
+    public void SetZoom(double zoom)
+    {
+        zoom = Settings.ClampZoom(zoom);
+        if (zoom == _vm.Settings.Zoom) return;
+        _vm.Settings.Zoom = zoom;
+        ((App)Application.Current).ApplyZoom(zoom);
+        _vm.SaveSettings();
+    }
+
+    private bool IsWide => Root.ActualWidth >= WideLayout;
+    private bool FoldersShown => IsWide ? _vm.Settings.ShowFolders ?? true : _narrowFolders;
+    private bool DetailsShown => IsWide ? _vm.Settings.ShowDetails ?? true : _narrowDetails;
+
+    private void AdaptLayout()
+    {
+        _adapting = true;
+        FoldersToggle.IsChecked = FoldersShown;
+        DetailsToggle.IsChecked = DetailsShown;
+        _adapting = false;
+        FolderPanel.Visibility = FoldersShown ? Visibility.Visible : Visibility.Collapsed;
+        DetailsPanel.Visibility = DetailsShown ? Visibility.Visible : Visibility.Collapsed;
+        PlayingName.Visibility = Root.ActualWidth < 700 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnToggleFolders(object sender, RoutedEventArgs e)
+    {
+        if (_adapting) return;
+        var show = FoldersToggle.IsChecked == true;
+        if (IsWide) { _vm.Settings.ShowFolders = show; _vm.SaveSettings(); }
+        else { _narrowFolders = show; if (show) _narrowDetails = false; } // one panel at a time when space is short
+        AdaptLayout();
+    }
+
+    private void OnToggleDetails(object sender, RoutedEventArgs e)
+    {
+        if (_adapting) return;
+        var show = DetailsToggle.IsChecked == true;
+        if (IsWide) { _vm.Settings.ShowDetails = show; _vm.SaveSettings(); }
+        else { _narrowDetails = show; if (show) _narrowFolders = false; }
+        AdaptLayout();
+    }
+
+    /// <summary>Collapses columns instead of squeezing them when the window is too narrow for all.</summary>
+    private void FitColumns()
+    {
+        var available = SongArea.ActualWidth - ColumnsPanel.Gap * (_vm.Columns.Length - 1);
+        if (available <= 0) return;
+        var candidates = _vm.Columns.Where(c => !c.UserCollapsed).OrderByDescending(c => c.LastExpanded).ToList();
+        var fitting = Math.Max(1, (int)((available - _vm.Columns.Length * ColumnsPanel.CollapsedWidth) / (ColumnsPanel.MinColumnWidth - ColumnsPanel.CollapsedWidth)));
+        for (var i = 0; i < candidates.Count; i++) candidates[i].AutoCollapsed = i >= fitting;
+        InvalidateColumns();
+    }
+
+    private void InvalidateColumns()
+    {
+        // The panel is inside an items presenter and does not see changes of the column state.
+        for (DependencyObject? element = _lists.FirstOrDefault(l => l != SongTable); element is not null; element = VisualTreeHelper.GetParent(element))
+            if (element is ColumnsPanel panel) { panel.InvalidateMeasure(); panel.InvalidateArrange(); return; }
+    }
+
+    private void OnToggleColumn(object sender, RoutedEventArgs e)
+    {
+        var column = (StatusColumn)((FrameworkElement)sender).DataContext;
+        if (column.IsCollapsed) { column.UserCollapsed = column.AutoCollapsed = false; column.LastExpanded = ++_expandCounter; }
+        else column.UserCollapsed = true;
+        _vm.Settings.CollapsedColumns = [.. _vm.Columns.Where(c => c.UserCollapsed).Select(c => (int)c.Status)];
+        _vm.SaveSettings();
+        FitColumns();
+    }
+
+    // Drag and drop
+
+    private void OnColumnDragOver(object sender, DragEventArgs e)
+    {
+        var accepted = e.Data.GetDataPresent(DragFormat);
+        e.Effects = accepted ? DragDropEffects.Move : DragDropEffects.None;
+        if (accepted) ((Border)sender).BorderBrush = (Brush)FindResource("AccentBrush");
+        e.Handled = true;
+    }
+
+    private void OnColumnDragLeave(object sender, DragEventArgs e) => ((Border)sender).BorderBrush = (Brush)FindResource("BorderBrush");
+
+    private async void OnColumnDrop(object sender, DragEventArgs e)
+    {
+        OnColumnDragLeave(sender, e);
+        e.Handled = true;
+        if (!e.Data.GetDataPresent(DragFormat)) return;
+        var songs = _vm.Selected;
+        await _vm.SetStatusAsync(songs, ((StatusColumn)((FrameworkElement)sender).DataContext).Status);
+        SelectSongs([.. songs.Select(s => s.Id)]);
+    }
+
+    // Toolbar
+
+    private void OnStatusFilterOpened(object? sender, EventArgs e)
+    {
+        StatusFilterItems.Children.Clear();
+        foreach (var status in SongStatusInfo.All)
+            AddFilterBox(StatusFilterItems, status.Label(), null, _vm.Filter.Statuses.Contains(status), on =>
+                _vm.Filter = _vm.Filter with { Statuses = Toggle(_vm.Filter.Statuses, status, on) });
+    }
+
+    private void OnTagFilterOpened(object? sender, EventArgs e)
+    {
+        TagFilterItems.Children.Clear();
+        AddFilterBox(TagFilterItems, "Untagged", null, _vm.Filter.Untagged, on =>
+        {
+            _vm.Filter = _vm.Filter with { Untagged = on, Tags = on ? new HashSet<long>() : _vm.Filter.Tags };
+            if (on) OnTagFilterOpened(sender, e);
+        });
+        foreach (var tag in _vm.Tags)
+            AddFilterBox(TagFilterItems, tag.Name, tag.Brush, _vm.Filter.Tags.Contains(tag.Id), on =>
+            {
+                _vm.Filter = _vm.Filter with { Tags = Toggle(_vm.Filter.Tags, tag.Id, on), Untagged = false };
+                ((CheckBox)TagFilterItems.Children[0]).IsChecked = false;
+            });
+        TagFilterItems.Children.Add(new TextBlock
+        {
+            Text = _vm.Tags.Count == 0 ? "No tag yet. Press T to add one." : "Songs must have all checked tags.",
+            Style = (Style)FindResource("Muted"), Margin = new Thickness(2, 4, 2, 4),
+        });
+    }
+
+    private void OnWavFilterOpened(object? sender, EventArgs e)
+    {
+        WavFilterItems.Children.Clear();
+        foreach (WavState? state in new WavState?[] { null, WavState.None, WavState.Outdated, WavState.Ready })
+        {
+            var choice = new RadioButton { Content = state is { } s ? SongItem.WavStateLabel(s) : "Any", IsChecked = _vm.Filter.Wav == state, GroupName = "WavFilter" };
+            choice.Click += (_, _) => _vm.Filter = _vm.Filter with { Wav = state };
+            WavFilterItems.Children.Add(choice);
+        }
+    }
+
+    private static HashSet<T> Toggle<T>(IReadOnlySet<T> set, T value, bool on)
+    {
+        var result = new HashSet<T>(set);
+        if (on) result.Add(value); else result.Remove(value);
+        return result;
+    }
+
+    private static void AddFilterBox(Panel panel, string label, Brush? color, bool isChecked, Action<bool> changed)
+    {
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+        if (color is not null) content.Children.Add(new System.Windows.Shapes.Rectangle { Width = 10, Height = 10, Fill = color, Margin = new Thickness(0, 1, 6, 0) });
+        content.Children.Add(new TextBlock { Text = label, MaxWidth = 240, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = label });
+        var box = new CheckBox { Content = content, IsChecked = isChecked };
+        box.Click += (_, _) => changed(box.IsChecked == true);
+        panel.Children.Add(box);
+    }
+
+    private void OnClearFilters(object sender, RoutedEventArgs e) => _vm.ClearFilters();
+    private void OnSort(object sender, RoutedEventArgs e) => _vm.SortBy((string)((Button)sender).Tag);
+    private void OnCloseMessage(object sender, RoutedEventArgs e) => _vm.Message = null;
+
+    private void OnFolderSelected(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (e.NewValue is FolderNode node) _vm.FilterFolder(node);
+    }
+
+    // The tree has no horizontal scrolling, and WPF would otherwise try to reveal the full width of a row.
+    private void OnFolderBringIntoView(object sender, RequestBringIntoViewEventArgs e) => e.Handled = e.TargetRect.IsEmpty && sender != e.OriginalSource;
+
+    // Dialogs
+
+    private void ShowHelp() => _ = _dialogs.ShowAsync("Keyboard shortcuts", HelpContent.Create(this), 640);
+    private void OnHelp(object sender, RoutedEventArgs e) => ShowHelp();
+
+    private void OnManageTags(object sender, RoutedEventArgs e) => _ = _dialogs.ShowAsync("Tags", new TagManagerView(_vm, _dialogs), 680);
+
+    private async void OnSettings(object sender, RoutedEventArgs e)
+    {
+        var view = new SettingsView(this, _vm, _paths);
+        await _dialogs.ShowAsync("Settings", view, 640, focus: view.FirstButton);
+        CloseBehaviorChanged?.Invoke();
+    }
+
+    private void OnChangeFolder(object sender, RoutedEventArgs e)
+    {
+        if (FolderChoiceView.Browse(_vm.Settings.MusicFolder) is { } folder) SetMusicFolder(folder);
+    }
+
+    private async Task ChooseFirstFolderAsync()
+    {
+        var view = new FolderChoiceView(folder => { SetMusicFolder(folder); _dialogs.CloseTop(); });
+        await _dialogs.ShowAsync("Choose your music folder", view, 620, canCancel: false, focus: view.DefaultButton);
+    }
+
+    public void SetMusicFolder(string folder)
+    {
+        _vm.Settings.MusicFolder = folder;
+        _vm.SaveSettings();
+        _vm.ClearFilters();
+        _vm.Library.SetScope(folder, _vm.Settings.ExcludedFolders);
+    }
+
+    public Task<bool> ConfirmAsync(string title, string text, string confirmLabel) => _dialogs.ConfirmAsync(title, text, confirmLabel);
+
+    public bool DiagnosticsVisible
+    {
+        get => Diagnostics.IsVisible;
+        set => Diagnostics.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Player
+
+    private void OnPlayClick(object sender, RoutedEventArgs e) => _vm.PlayOrPause();
+
+    private void UpdatePlayer()
+    {
+        var state = _vm.PlayerState;
+        PlayIcon.Text = state == PlayerState.Playing ? "\uE769" : "\uE768";
+        PlayText.Text = state == PlayerState.Playing ? "Pause" : "Play";
+        PositionSlider.IsEnabled = state != PlayerState.Stopped;
+        _updatingSlider = true;
+        PositionSlider.Maximum = Math.Max(_vm.Player.Duration.TotalSeconds, 0.1);
+        _updatingSlider = false;
+        DurationText.Text = Format(_vm.Player.Duration);
+        // The timer only reads the audio clock, and only while something plays.
+        _positionTimer.IsEnabled = state == PlayerState.Playing;
+        UpdatePosition();
+    }
+
+    private void UpdatePosition()
+    {
+        if (_draggingSlider) return;
+        var position = _vm.Player.Position;
+        _updatingSlider = true;
+        PositionSlider.Value = position.TotalSeconds;
+        _updatingSlider = false;
+        SetPositionText(position);
+    }
+
+    private void SetPositionText(TimeSpan position)
+    {
+        var text = Format(position);
+        if (PositionText.Text != text) PositionText.Text = text;
+    }
+
+    private void OnPositionChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_updatingSlider) return;
+        if (_draggingSlider) SetPositionText(TimeSpan.FromSeconds(e.NewValue));
+        else Seek();
+    }
+
+    private void Seek() => _ = _vm.Player.SeekAsync(TimeSpan.FromSeconds(PositionSlider.Value));
+
+    private static string Format(TimeSpan time) => time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
+
+    private void OnVolumeChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_vm is null) return;
+        _vm.Settings.Volume = e.NewValue; // saved when the window closes
+        _vm.Player.Volume = (float)e.NewValue;
+    }
+
+    private void OnAutoPlayClick(object sender, RoutedEventArgs e)
+    {
+        _vm.Settings.AutoPlay = AutoPlayBox.IsChecked == true;
+        _vm.SaveSettings();
+    }
+
+    // Window
+
+    public void BringToFront()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        SetForegroundWindow(new WindowInteropHelper(this).Handle);
+    }
+
+    public void RequestQuit()
+    {
+        _quitting = true;
+        Close();
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        Details.SaveNote(wait: true);
+        SavePlacement();
+        _vm.SaveSettings();
+        if (!_quitting && _vm.Settings.CloseBehavior == CloseBehavior.KeepInNotificationArea)
+        {
+            e.Cancel = true;
+            DiagnosticsVisible = false;
+            Hide();
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        QuitRequested?.Invoke();
+    }
+
+    private void UseDarkTitleBar()
+    {
+        var enabled = 1;
+        _ = DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref enabled, sizeof(int));
+    }
+
+    private void SavePlacement()
+    {
+        var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+        if (!GetWindowPlacement(new WindowInteropHelper(this).Handle, ref placement)) return;
+        var s = _vm.Settings;
+        (s.WindowLeft, s.WindowTop) = (placement.Left, placement.Top);
+        (s.WindowWidth, s.WindowHeight) = (placement.Right - placement.Left, placement.Bottom - placement.Top);
+        s.WindowMaximized = WindowState == WindowState.Maximized || (WindowState == WindowState.Minimized && (placement.Flags & 2) != 0);
+    }
+
+    /// <summary>Windows moves the rectangle to a visible place if the screens have changed.</summary>
+    private void RestorePlacement()
+    {
+        var s = _vm.Settings;
+        var handle = new WindowInteropHelper(this).Handle;
+        if (s is not { WindowLeft: { } left, WindowTop: { } top, WindowWidth: > 200 and var width, WindowHeight: > 200 and var height })
+        {
+            var area = SystemParameters.WorkArea;
+            Width = Math.Min(area.Width * 0.9, 2000);
+            Height = Math.Min(area.Height * 0.9, 1200);
+            Left = area.Left + (area.Width - Width) / 2;
+            Top = area.Top + (area.Height - Height) / 2;
+            return;
+        }
+        var placement = new WindowPlacement
+        {
+            Length = Marshal.SizeOf<WindowPlacement>(),
+            ShowCommand = 0, // stays hidden until WPF shows the window
+            Left = (int)left, Top = (int)top, Right = (int)(left + width), Bottom = (int)(top + height),
+        };
+        SetWindowPlacement(handle, ref placement);
+        if (s.WindowMaximized) WindowState = WindowState.Maximized;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length, Flags, ShowCommand, MinX, MinY, MaxX, MaxY, Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint window, ref WindowPlacement placement);
+    [DllImport("user32.dll")] private static extern bool SetWindowPlacement(nint window, ref WindowPlacement placement);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+}

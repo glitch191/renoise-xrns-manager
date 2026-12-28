@@ -73,7 +73,9 @@ public static class Program
             AppInstance.NotifyActivate(paths.InstanceKey);
             return 0;
         }
-        return new App(paths, instance).Run();
+        // Opened before the interface exists, so a damaged file is reported without a half loaded window.
+        var database = new Database(paths.DatabaseFile);
+        return new App(paths, instance, database).Run();
     }
 
     private static int ChangeMenu(string action)
