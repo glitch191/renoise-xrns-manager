@@ -20,7 +20,6 @@ public sealed class SongListBox : ListBox
         SetResourceReference(StyleProperty, typeof(ListBox)); // implicit styles do not apply to derived controls
         SelectionMode = SelectionMode.Extended;
         IsTextSearchEnabled = false;
-        AllowDrop = false;
         VirtualizingPanel.SetIsVirtualizing(this, true);
         VirtualizingPanel.SetVirtualizationMode(this, VirtualizationMode.Recycling);
         VirtualizingPanel.SetScrollUnit(this, ScrollUnit.Pixel);

@@ -1,0 +1,140 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using RenoiseXrnsManager.Audio;
+using RenoiseXrnsManager.Data;
+using RenoiseXrnsManager.Library;
+using RenoiseXrnsManager.Views;
+
+namespace RenoiseXrnsManager.Tests;
+
+/// <summary>Runs the real main window outside the visible screen area.</summary>
+public sealed class BoardTests : IDisposable
+{
+    private const string DragFormat = "renoise-xrns-manager/songs";
+    private readonly TestLibrary _library = new();
+    public void Dispose() => _library.Dispose();
+
+    [Fact]
+    public async Task Songs_can_be_dropped_anywhere_on_another_column()
+    {
+        for (var i = 0; i < 6; i++) _library.AddSong($"Song {i}.xrns");
+        _library.Sync();
+        var releaseId = _library.Song("Song 5.xrns").Id;
+        _library.Database.SetStatus(new Dictionary<long, SongStatus> { [releaseId] = SongStatus.Release });
+
+        var finished = new TaskCompletionSource();
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            _ = RunAsync(finished);
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        // On a card, on the empty part of a list, on a header and on a collapsed column.
+        Assert.Equal(SongStatus.Release, _library.Song("Song 0.xrns").Status);
+        Assert.Equal(SongStatus.Release, _library.Song("Song 1.xrns").Status);
+        Assert.Equal(SongStatus.Potential, _library.Song("Song 2.xrns").Status);
+        Assert.Equal(SongStatus.Draft, _library.Song("Song 3.xrns").Status);
+        Assert.Equal(SongStatus.InProgress, _library.Song("Song 4.xrns").Status);
+    }
+
+    private async Task RunAsync(TaskCompletionSource finished)
+    {
+        try
+        {
+            // The resources of the application without its own startup.
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            foreach (var theme in new[] { "Colors", "Controls" })
+                app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri($"pack://application:,,,/renoise-xrns-manager;component/Themes/{theme}.xaml") });
+            app.Resources["UiScale"] = new ScaleTransform(1.25, 1.25);
+            var settings = new Settings { MusicFolder = _library.Music, ExcludedFolders = [], CollapsedColumns = [(int)SongStatus.InProgress] };
+            using var service = new LibraryService(_library.Database);
+            using var player = new AudioPlayer();
+            var vm = new MainViewModel(_library.Paths, settings, service, player);
+            var window = new MainWindow(vm, _library.Paths) { ShowActivated = false, ShowInTaskbar = false };
+            window.SourceInitialized += (_, _) => (window.Left, window.Top, window.Width, window.Height) = (-9000, 0, 1900, 900);
+            service.SetScope(_library.Music, []);
+            service.Start();
+            window.Show();
+            await Until(() => vm.AllSongs.Count == 6 && Lists(window).Count >= 6 && Lists(window)[^1].Items.Count == 1);
+
+            var release = Column(window, SongStatus.Release);
+            await DropAsync(vm, ["Song 0", "Song 1"], release, new Point(80, 60)); // on the card
+            await DropAsync(vm, ["Song 2"], Column(window, SongStatus.Potential), new Point(80, 400));
+            await DropAsync(vm, ["Song 3"], Column(window, SongStatus.Draft), new Point(60, 14));
+            await DropAsync(vm, ["Song 4"], Column(window, SongStatus.InProgress), new Point(20, 300));
+            window.Close();
+            finished.TrySetResult();
+        }
+        catch (Exception e) { finished.TrySetException(e); }
+        finally { Dispatcher.CurrentDispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
+    }
+
+    private static async Task DropAsync(MainViewModel vm, string[] names, FrameworkElement target, Point position)
+    {
+        vm.SetSelection([.. vm.AllSongs.Where(s => names.Contains(s.Name))]);
+        Drop(target, position);
+        var status = ((StatusColumn)target.DataContext).Status;
+        await Until(() => vm.AllSongs.Where(s => names.Contains(s.Name)).All(s => s.Status == status));
+    }
+
+    /// <summary>Calls the drop target that Windows calls at the end of a drag.</summary>
+    private static void Drop(FrameworkElement target, Point position)
+    {
+        var source = (HwndSource)PresentationSource.FromVisual(target)!;
+        var pointer = GetProp(source.Handle, "OleDropTargetInterface");
+        Assert.NotEqual(0, pointer);
+        var dropTarget = Marshal.GetObjectForIUnknown(pointer);
+        var contract = dropTarget.GetType().GetInterfaces().Single(i => i.Name.EndsWith("DropTarget", StringComparison.Ordinal));
+        var screen = target.PointToScreen(position);
+        var point = (long)(uint)(int)screen.X | (long)(int)screen.Y << 32;
+        var data = new DataObject(DragFormat, true);
+
+        int Call(string name, params object[] arguments)
+        {
+            var method = contract.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Single(m => m.Name.EndsWith(name, StringComparison.Ordinal));
+            method.Invoke(dropTarget, arguments);
+            return (int)arguments[^1];
+        }
+
+        const int move = 2;
+        Assert.Equal(move, Call("DragEnter", data, 1, point, move));
+        Assert.Equal(move, Call("DragOver", 1, point, move));
+        Assert.Equal(move, Call("Drop", data, 0, point, move));
+    }
+
+    private static FrameworkElement Column(DependencyObject window, SongStatus status) =>
+        Descendants(window).OfType<System.Windows.Controls.Border>().First(b => b.Name == "Frame" && b.DataContext is StatusColumn c && c.Status == status);
+
+    private static List<SongListBox> Lists(DependencyObject window) =>
+        [.. Descendants(window).OfType<SongListBox>().Where(l => l.DataContext is StatusColumn).OrderBy(l => ((StatusColumn)l.DataContext).Status)];
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            yield return child;
+            foreach (var deeper in Descendants(child)) yield return deeper;
+        }
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        for (var i = 0; !condition(); i++)
+        {
+            Assert.True(i < 400, "The window did not reach the expected state.");
+            await Task.Delay(20);
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint GetProp(nint window, string name);
+}
