@@ -14,6 +14,8 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <StartupObject>RenoiseXrnsManager.Program</StartupObject>
+    <!-- This analyzer adds a package whose version follows the SDK, which would break the lock file. -->
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>

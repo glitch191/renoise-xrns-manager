@@ -34,7 +34,8 @@ public sealed class AudioTests : IDisposable
             WriteTone(temp, plain, 1);
             using var reader = new WaveFileReader(temp);
             using var writer = new WaveFileWriter(path, new WaveFormatExtensible(44100, bits, 2, isFloat, bits, 3));
-            reader.CopyTo(writer, plain.BlockAlign * 1024);
+            var block = new byte[plain.BlockAlign * 1024];
+            for (int n; (n = reader.Read(block, 0, block.Length)) > 0;) writer.Write(block, 0, n);
         }
         else WriteTone(path, plain, 1);
 

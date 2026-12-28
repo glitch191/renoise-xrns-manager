@@ -31,7 +31,7 @@
         <TextBlock Style="{StaticResource Muted}" Text="{Binding WavLabel}"/>
         <TextBlock Style="{StaticResource Muted}" Text="{Binding SizeAndFolder}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SizeAndFolder}"/>
         <TextBlock Text="Cannot be read" FontSize="13" Foreground="{StaticResource WarningBrush}" ToolTip="{Binding Warning}" Visibility="{Binding HasWarning, Converter={StaticResource Visible}}"/>
-        <TextBlock Text="Possible match, see details" FontSize="13" Foreground="{StaticResource WarningBrush}" TextTrimming="CharacterEllipsis"
+        <TextBlock Text="Possible match" FontSize="13" Foreground="{StaticResource WarningBrush}" TextTrimming="CharacterEllipsis"
                    ToolTip="This file may be a renamed or moved song. Choose in the details panel." Visibility="{Binding NeedsMatch, Converter={StaticResource Visible}}"/>
         <ItemsControl ItemsSource="{Binding Tags}" ItemTemplate="{StaticResource TagChip}" Focusable="False" Visibility="{Binding HasTags, Converter={StaticResource Visible}}">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>

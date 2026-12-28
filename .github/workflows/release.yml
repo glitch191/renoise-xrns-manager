@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      # The tag of the release. Empty for a manual run.
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore --locked-mode
+
+      - name: Test
+        run: dotnet test --project tests/renoise-xrns-manager.Tests
+
+      - name: Publish the executable
+        shell: pwsh
+        run: ./scripts/publish.ps1 -Tag $env:TAG
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: publish/*-windows.exe*
+          if-no-files-found: error
+
+  upload:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: publish
+
+      - name: Add the files to the release
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $files = Get-ChildItem publish -File | ForEach-Object FullName
+          gh release upload $env:TAG $files --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
