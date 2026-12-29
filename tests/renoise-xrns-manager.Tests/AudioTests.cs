@@ -73,6 +73,21 @@ public sealed class AudioTests : IDisposable
     }
 
     [Fact]
+    public void Position_never_goes_back_when_the_device_starts_late()
+    {
+        var clock = new PlaybackClock();
+        var last = 0.0;
+        for (var frame = 0; frame < 5 * 360; frame++)
+        {
+            var time = frame / 360.0;
+            var shown = clock.Advance(TimeSpan.FromSeconds(24 + Math.Max(0, time - 0.3)), TimeSpan.FromSeconds(time)).TotalSeconds;
+            Assert.True(shown > last, $"From {last} to {shown} after {time} s.");
+            last = shown;
+        }
+        Assert.Equal(24 + 4.7, last, 0.02);
+    }
+
+    [Fact]
     public void Waveform_shows_where_the_sound_is()
     {
         var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".wav");
