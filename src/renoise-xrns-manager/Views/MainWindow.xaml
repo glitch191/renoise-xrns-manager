@@ -189,7 +189,16 @@
               <Style TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}"><Setter Property="Margin" Value="0,0,4,4"/></Style>
             </WrapPanel.Resources>
             <ToggleButton x:Name="FoldersToggle" Content="Folders" Checked="OnToggleFolders" Unchecked="OnToggleFolders" ToolTip="Show or hide the folder tree"/>
-            <TextBox x:Name="SearchBox" Width="210" Margin="0,0,4,4" Tag="Search names and notes" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=120}" ToolTip="Search names and notes (Ctrl + F)"/>
+            <Grid Width="210" Margin="0,0,4,4">
+              <TextBox x:Name="SearchBox" Padding="6,4,32,4" Tag="Search names and notes" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=120}" ToolTip="Search names and notes (Ctrl + F)"/>
+              <Button x:Name="ClearSearchButton" Width="32" Padding="0" HorizontalAlignment="Right" Content="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="13" Click="OnClearSearch" ToolTip="Clear the search" AutomationProperties.Name="Clear the search">
+                <Button.Style>
+                  <Style TargetType="Button" BasedOn="{StaticResource FlatButton}">
+                    <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                  </Style>
+                </Button.Style>
+              </Button>
+            </Grid>
             <ToggleButton x:Name="StatusFilterButton" Content="{Binding StatusFilterLabel, Mode=OneWay}" MinWidth="104" IsHitTestVisible="{Binding IsChecked, RelativeSource={RelativeSource Self}, Converter={x:Static v:InverseConverter.Instance}}"/>
             <Popup x:Name="StatusFilterPopup" PlacementTarget="{Binding ElementName=StatusFilterButton}" IsOpen="{Binding IsChecked, ElementName=StatusFilterButton}" StaysOpen="False" AllowsTransparency="True" Opened="OnStatusFilterOpened">
               <Border Background="{StaticResource RaisedBrush}" BorderBrush="{StaticResource ControlBorderBrush}" BorderThickness="1" CornerRadius="3" Padding="8,4" TextElement.Foreground="{StaticResource TextBrush}">
@@ -225,7 +234,7 @@
             <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*" MaxWidth="280"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="3*"/>
             <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="32"/></Grid.RowDefinitions>
           <v:WaveformView x:Name="WaveformArea" Grid.Column="3" Height="40" Margin="8,4,8,0"/>
           <Button x:Name="PlayButton" Grid.RowSpan="2" VerticalAlignment="Center" Width="76" Padding="0" Click="OnPlayClick" ToolTip="Play or pause the selected song (Space)">
             <StackPanel Orientation="Horizontal">
@@ -241,7 +250,10 @@
             <TextBlock Text="Volume" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
             <Slider x:Name="VolumeSlider" Width="100" Maximum="1" SmallChange="0.05" LargeChange="0.1" ValueChanged="OnVolumeChanged" AutomationProperties.Name="Volume"/>
           </StackPanel>
-          <CheckBox x:Name="AutoPlayBox" Grid.RowSpan="2" VerticalAlignment="Center" Grid.Column="6" Content="Play while browsing" Click="OnAutoPlayClick" ToolTip="Start playback whenever another song is selected"/>
+          <StackPanel Grid.RowSpan="2" Grid.Column="6" VerticalAlignment="Center">
+            <CheckBox x:Name="LoopBox" Content="Loop" ToolTip="Start the song again at its end"/>
+            <CheckBox x:Name="AutoPlayBox" Content="Play while browsing" ToolTip="Start playback whenever another song is selected"/>
+          </StackPanel>
         </Grid>
       </Border>
 

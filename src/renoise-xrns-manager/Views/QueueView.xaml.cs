@@ -81,8 +81,9 @@ public partial class QueueView : UserControl
             : "Renoise renders the songs you add here, one after the other.");
         NoticeText.Text = queue.Notice;
         NoticeBox.Visibility = queue.Notice is null ? Visibility.Collapsed : Visibility.Visible;
-        AllButton.Content = $"Generate all missing WAVs ({_vm.SongsToGenerate.Count})";
-        AllButton.IsEnabled = _vm.SongsToGenerate.Count > 0;
+        // The numbers are those of the whole library. Songs that are in the queue already are not added twice.
+        SetAll(AllButton, "Generate all missing WAVs", _vm.NoWavCount, _vm.SongsToGenerate.Count, "Add every song without a WAV");
+        SetAll(OutdatedButton, "Replace all outdated WAVs", _vm.OutdatedCount, _vm.SongsToReplace.Count, "Render again every song that changed after its WAV");
         StartButton.IsEnabled = !queue.IsRunning && waiting > 0;
         CancelButton.IsEnabled = queue.OpenCount > 0;
         RetryButton.IsEnabled = failed > 0;
@@ -90,11 +91,20 @@ public partial class QueueView : UserControl
         UpdateClock();
     }
 
+    private static void SetAll(Button button, string label, int total, int free, string help)
+    {
+        button.Content = $"{label} ({total})";
+        button.IsEnabled = free > 0;
+        button.ToolTip = total == 0 ? "There is none" : free == 0 ? "All of them are in the queue already"
+            : free < total ? $"{help}. {Count(total - free)} of them already in the queue" : help;
+    }
+
     private void UpdateClock() => _clock.IsEnabled = IsVisible && _vm?.QueueState.IsRunning == true;
 
     private static string Count(int songs) => songs == 1 ? "1 song" : $"{songs} songs";
 
     private async void OnAllMissing(object sender, RoutedEventArgs e) => await Main.GenerateAsync(_vm!.SongsToGenerate, WavState.None);
+    private async void OnAllOutdated(object sender, RoutedEventArgs e) => await Main.GenerateAsync(_vm!.SongsToReplace, WavState.Outdated);
     private async void OnStart(object sender, RoutedEventArgs e) => await Main.StartQueueAsync();
     private void OnCancelAll(object sender, RoutedEventArgs e) => Run(_vm!.Queue.CancelAll);
     private void OnClear(object sender, RoutedEventArgs e) => Run(_vm!.Queue.ClearFinished);

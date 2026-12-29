@@ -53,6 +53,12 @@ public partial class MainWindow : Window
         _queueShown = vm.QueueState.OpenCount > 0;
         VolumeSlider.Value = vm.Settings.Volume;
         AutoPlayBox.IsChecked = vm.Settings.AutoPlay;
+        LoopBox.IsChecked = vm.Player.Loop = vm.Settings.Loop;
+        // Not the click, because assistive programs switch a check box without one.
+        AutoPlayBox.Checked += OnAutoPlayChanged;
+        AutoPlayBox.Unchecked += OnAutoPlayChanged;
+        LoopBox.Checked += OnLoopChanged;
+        LoopBox.Unchecked += OnLoopChanged;
         _messageTimer.Tick += (_, _) => vm.Message = null;
         IsVisibleChanged += (_, _) => FollowPlayback();
         StateChanged += (_, _) => FollowPlayback();
@@ -370,6 +376,13 @@ public partial class MainWindow : Window
         _queueShown = true;
         if (!IsWide) _narrowFolders = _narrowDetails = false;
         AdaptLayout();
+    }
+
+    private void OnClearSearch(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        SearchBox.GetBindingExpression(TextBox.TextProperty)?.UpdateSource(); // without the delay used while typing
+        SearchBox.Focus();
     }
 
     // Keyboard
@@ -795,7 +808,13 @@ public partial class MainWindow : Window
         _vm.Player.Volume = (float)e.NewValue;
     }
 
-    private void OnAutoPlayClick(object sender, RoutedEventArgs e)
+    private void OnLoopChanged(object sender, RoutedEventArgs e)
+    {
+        _vm.Settings.Loop = _vm.Player.Loop = LoopBox.IsChecked == true;
+        _vm.SaveSettings();
+    }
+
+    private void OnAutoPlayChanged(object sender, RoutedEventArgs e)
     {
         _vm.Settings.AutoPlay = AutoPlayBox.IsChecked == true;
         _vm.SaveSettings();

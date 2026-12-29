@@ -15,6 +15,7 @@ public sealed class AudioPlayer : IDisposable
     private TimeSpan _offset; // file position minus device clock position
     private int _request;
     private float _volume = 0.8f;
+    private volatile bool _loop;
 
     /// <summary>Raised on a background thread when the state changes.</summary>
     public event Action? StateChanged;
@@ -36,6 +37,17 @@ public sealed class AudioPlayer : IDisposable
         }
     }
 
+    /// <summary>Starts the WAV again at its end. Can be changed during playback.</summary>
+    public bool Loop
+    {
+        get => _loop;
+        set
+        {
+            _loop = value;
+            if (_source is { } source) source.Loop = value;
+        }
+    }
+
     /// <summary>Position from the clock of the audio device.</summary>
     public TimeSpan Position
     {
@@ -46,6 +58,10 @@ public sealed class AudioPlayer : IDisposable
             try
             {
                 var position = Clock(output) + _offset;
+                var loops = _source?.Loops ?? 0;
+                position -= loops * Duration;
+                // The samples are read a little before they are heard, so the last return to the start may still be ahead.
+                for (; position < TimeSpan.Zero && loops > 0; loops--) position += Duration;
                 return position < TimeSpan.Zero ? TimeSpan.Zero : position > Duration ? Duration : position;
             }
             catch (Exception) { return TimeSpan.Zero; } // the device was just released
@@ -65,7 +81,7 @@ public sealed class AudioPlayer : IDisposable
             Release();
             try
             {
-                _source = new WavSampleSource(file);
+                _source = new WavSampleSource(file) { Loop = _loop };
                 Duration = _source.Duration;
                 var position = Duration * Math.Clamp(start, 0, 1);
                 if (start > 0) _source.Seek(position);

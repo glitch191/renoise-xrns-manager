@@ -113,6 +113,52 @@ public sealed class AudioTests : IDisposable
     }
 
     [Fact]
+    public void Loop_continues_at_the_beginning_without_a_gap()
+    {
+        var path = _library.File("tone.wav");
+        WriteTone(path, new WaveFormat(8000, 16, 2), 0.5003); // does not end on a whole period
+        using var source = new WavSampleSource(path);
+        var once = new float[20000];
+        var length = source.Read(once);
+        Assert.Equal(8004, length, 4.0);
+        Assert.Equal(0, source.Read(once.AsSpan(length)));
+
+        source.Loop = true;
+        source.Seek(TimeSpan.Zero);
+        var looped = new float[length * 2 + 1000];
+        for (var at = 0; at < looped.Length; at += 700) // blocks that do not end with the song
+            Assert.Equal(Math.Min(700, looped.Length - at), source.Read(looped.AsSpan(at, Math.Min(700, looped.Length - at))));
+        for (var i = 0; i < looped.Length; i++) Assert.Equal(once[i % length], looped[i]);
+        Assert.Equal(2, source.Loops);
+        source.Loop = false;
+        Assert.InRange(source.Read(new float[length * 2]), 1, length);
+
+        WriteTone(path + ".empty.wav", new WaveFormat(8000, 16, 2), 0);
+        using var empty = new WavSampleSource(path + ".empty.wav") { Loop = true };
+        Assert.Equal(0, empty.Read(once));
+    }
+
+    [Fact]
+    public async Task Loop_can_be_switched_during_playback()
+    {
+        using (var devices = new NAudio.CoreAudioApi.MMDeviceEnumerator())
+            Assert.SkipUnless(devices.HasDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Console), "No audio output device.");
+        var path = _library.File("tone.wav");
+        WriteTone(path, new WaveFormat(44100, 16, 2), 1);
+        using var player = new AudioPlayer { Volume = 0, Loop = true };
+        await player.PlayAsync(path);
+        await TestLibrary.WaitUntil(() => player.Position.TotalSeconds > 0.8);
+        await TestLibrary.WaitUntil(() => player.Position.TotalSeconds < 0.3); // second round
+        await TestLibrary.WaitUntil(() => player.Position.TotalSeconds > 0.8);
+        await TestLibrary.WaitUntil(() => player.Position.TotalSeconds < 0.3); // third round
+        await player.SeekAsync(TimeSpan.FromSeconds(0.5));
+        Assert.InRange(player.Position.TotalSeconds, 0.45, 0.7);
+        Assert.Equal(PlayerState.Playing, player.State);
+        player.Loop = false;
+        await TestLibrary.WaitUntil(() => player.State == PlayerState.Stopped);
+    }
+
+    [Fact]
     public async Task Plays_pauses_and_seeks_with_the_device_clock()
     {
         using (var devices = new NAudio.CoreAudioApi.MMDeviceEnumerator())

@@ -143,6 +143,7 @@ public sealed class MainViewModel : Observable
         set { if (value != IsNoWavFilter) Filter = _filter with { Wav = value ? WavState.None : null }; }
     }
     public int NoWavCount { get; private set; }
+    public int OutdatedCount { get; private set; }
     public string NoWavLabel => $"{NoWavCount} without WAV";
     public int MissingCount { get; private set; }
     public string MissingLabel => $"Missing ({MissingCount})";
@@ -214,6 +215,7 @@ public sealed class MainViewModel : Observable
 
         var present = _songs.Values.Count(s => !s.Song.IsMissing);
         NoWavCount = _songs.Values.Count(s => !s.Song.IsMissing && s.WavState == WavState.None);
+        OutdatedCount = _songs.Values.Count(s => !s.Song.IsMissing && s.WavState == WavState.Outdated);
         MissingCount = _songs.Count - present;
         Raise(nameof(NoWavLabel));
         Raise(nameof(MissingLabel));
@@ -366,6 +368,8 @@ public sealed class MainViewModel : Observable
 
     /// <summary>Songs without a WAV that are not in the queue yet.</summary>
     public IReadOnlyList<SongItem> SongsToGenerate { get; private set; } = [];
+    /// <summary>Songs with an outdated WAV that are not in the queue yet.</summary>
+    public IReadOnlyList<SongItem> SongsToReplace { get; private set; } = [];
 
     private int _queueUpdatePending;
     private readonly HashSet<long> _runJobs = [];
@@ -411,7 +415,10 @@ public sealed class MainViewModel : Observable
             RenderItems[i].Update(jobs[i], name);
         }
         var open = QueueState.Jobs.Where(j => j.IsOpen).Select(j => j.SongId).ToHashSet();
-        SongsToGenerate = [.. _songs.Values.Where(s => !s.Song.IsMissing && s.WavState == WavState.None && !open.Contains(s.Id)).OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)];
+        List<SongItem> NotQueued(WavState state) =>
+            [.. _songs.Values.Where(s => !s.Song.IsMissing && s.WavState == state && !open.Contains(s.Id)).OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)];
+        SongsToGenerate = NotQueued(WavState.None);
+        SongsToReplace = NotQueued(WavState.Outdated);
     }
 
     public bool IsInQueue(SongItem song) => QueueState.Jobs.Any(j => j.IsOpen && j.SongId == song.Id);

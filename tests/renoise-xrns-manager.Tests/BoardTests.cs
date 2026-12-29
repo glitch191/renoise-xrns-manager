@@ -75,6 +75,8 @@ public sealed class BoardTests : IDisposable
             await DropAsync(vm, ["Song 4"], Column(window, SongStatus.InProgress), new Point(20, 300));
             await CheckGhostAsync(window);
 
+            await CheckSearchAndProgressAsync(window, vm);
+
             // Choosing another song ends the one that is playing.
             var song = vm.AllSongs.Single(s => s.Name == "Song 5");
             vm.SetSelection([song]);
@@ -149,6 +151,41 @@ public sealed class BoardTests : IDisposable
         Assert.InRange(After(0.05, 60).X, 50, 400); // late at first
         Assert.InRange(After(0.6, 60).X, 499, 501); // then exactly at the pointer
         foreach (var time in new[] { 0.05, 0.1, 0.2 }) Assert.InRange(After(time, 360).X - After(time, 60).X, -5, 5);
+    }
+
+    private static async Task CheckSearchAndProgressAsync(MainWindow window, MainViewModel vm)
+    {
+        var search = (System.Windows.Controls.TextBox)window.FindName("SearchBox");
+        var clear = (System.Windows.Controls.Button)window.FindName("ClearSearchButton");
+        Assert.False(clear.IsVisible);
+        search.Text = "Song 3";
+        await Until(() => clear.IsVisible && vm.SearchText == "Song 3");
+        clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Assert.Equal("", search.Text);
+        Assert.Equal("", vm.SearchText);
+        await Until(() => !clear.IsVisible);
+
+        // Three values per second become a movement on every frame, never backwards and never past the value.
+        var bar = new SmoothProgressBar { Width = 200, Height = 4 };
+        var layer = (System.Windows.Controls.Canvas)window.FindName("DragLayer");
+        layer.Children.Add(bar);
+        await Task.Delay(50);
+        var shown = new List<double>();
+        void OnFrame(object? sender, EventArgs e) { if (shown.Count == 0 || shown[^1] != bar.Shown) shown.Add(bar.Shown); }
+        CompositionTarget.Rendering += OnFrame;
+        foreach (var value in new[] { 10, 20, 30, 40 })
+        {
+            bar.Value = value;
+            await Task.Delay(300);
+            Assert.InRange(bar.Shown, 0, value / 100.0);
+        }
+        await Until(() => bar.Shown > 0.399);
+        CompositionTarget.Rendering -= OnFrame;
+        Assert.True(shown.Count > 30, $"Only {shown.Count} steps.");
+        Assert.Equal(shown.Order(), shown);
+        bar.Value = 5; // the next song starts again without moving back slowly
+        Assert.Equal(0.05, bar.Shown, 0.001);
+        layer.Children.Remove(bar);
     }
 
     private static async Task CheckGhostAsync(MainWindow window)

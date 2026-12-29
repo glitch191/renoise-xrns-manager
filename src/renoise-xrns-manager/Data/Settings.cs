@@ -15,6 +15,7 @@ public sealed class Settings
     public double Zoom { get; set; } = DefaultZoom;
     public double Volume { get; set; } = 0.8;
     public bool AutoPlay { get; set; }
+    public bool Loop { get; set; }
     public CloseBehavior CloseBehavior { get; set; } = CloseBehavior.Quit;
     public bool ListView { get; set; }
     public bool GroupByTag { get; set; }
