@@ -11,8 +11,10 @@ public sealed class DatabaseDamagedException(string message, Exception? inner = 
 /// </summary>
 public sealed class Database
 {
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
     public const int PaletteSize = 10;
+    /// <summary>One for each digit key.</summary>
+    public const int MaxStatuses = 10;
     private readonly string _connectionString;
 
     public Database(string file)
@@ -123,6 +125,22 @@ public sealed class Database
                 );
                 CREATE INDEX render_jobs_by_song ON render_jobs(song_id);
                 """);
+        if (version < 3)
+        {
+            // Ids are never used twice, so an undo cannot give a song a newer status.
+            Execute(connection, """
+                CREATE TABLE statuses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    name_key TEXT NOT NULL UNIQUE,
+                    color INTEGER NOT NULL,
+                    position INTEGER NOT NULL
+                );
+                """);
+            foreach (var status in SongStatus.Defaults)
+                Execute(connection, "INSERT INTO statuses (id, name, name_key, color, position) VALUES ($id, $name, $key, $color, $id)",
+                    ("$id", status.Id), ("$name", status.Name), ("$key", TagKey(status.Name)), ("$color", status.Color));
+        }
         if (version < SchemaVersion) Execute(connection, $"PRAGMA user_version={SchemaVersion}");
         transaction.Commit();
     }
@@ -161,7 +179,7 @@ public sealed class Database
                     Sha256 = reader.IsDBNull(6) ? null : reader.GetString(6),
                     Bpm = reader.IsDBNull(7) ? null : reader.GetDouble(7),
                     ReadError = reader.IsDBNull(8) ? null : reader.GetString(8),
-                    Status = (SongStatus)reader.GetInt32(9),
+                    Status = reader.GetInt32(9),
                     Note = reader.GetString(10),
                     MissingSinceUtc = reader.IsDBNull(11) ? null : Utc(reader.GetInt64(11)),
                     TagIds = tags.TryGetValue(id, out var list) ? list : [],
@@ -221,10 +239,11 @@ public sealed class Database
             WHERE id=$id AND size=$size AND modified_utc=$modified
             """, ("$sha", sha256), ("$bpm", bpm), ("$error", readError), ("$id", read.Id), ("$size", read.Size), ("$modified", read.ModifiedUtc.Ticks)));
 
-    public void SetStatus(IReadOnlyDictionary<long, SongStatus> statuses) => InTransaction(connection =>
+    /// <summary>Statuses that no longer exist are skipped.</summary>
+    public void SetStatus(IReadOnlyDictionary<long, int> statuses) => InTransaction(connection =>
     {
         foreach (var (id, status) in statuses)
-            Execute(connection, "UPDATE songs SET status=$status WHERE id=$id", ("$status", (int)status), ("$id", id));
+            Execute(connection, "UPDATE songs SET status=$status WHERE id=$id AND EXISTS (SELECT 1 FROM statuses WHERE id=$status)", ("$status", status), ("$id", id));
     });
 
     public void SetNote(long id, string note) => InTransaction(connection =>
@@ -273,6 +292,74 @@ public sealed class Database
             Execute(connection, "DELETE FROM match_candidates WHERE missing_song_id=$id", ("$id", missing));
         }
         Execute(connection, "DELETE FROM match_candidates WHERE song_id=$id", ("$id", songId));
+    });
+
+    // Statuses
+
+    /// <summary>In the order of the columns.</summary>
+    public List<SongStatus> GetStatuses()
+    {
+        using var connection = Open();
+        using var reader = Command(connection, "SELECT id, name, color FROM statuses ORDER BY position, id").ExecuteReader();
+        var result = new List<SongStatus>();
+        while (reader.Read()) result.Add(new SongStatus(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2)));
+        return result;
+    }
+
+    /// <summary>Adds a status after the others. Returns null when the name is already used or there are too many.</summary>
+    public int? AddStatus(string name, int color)
+    {
+        var clean = CleanTagName(name);
+        if (clean.Length == 0) throw new ArgumentException("Enter a status name.", nameof(name));
+        int? id = null;
+        InTransaction(connection =>
+        {
+            id = (int?)(Command(connection, """
+                INSERT INTO statuses (name, name_key, color, position)
+                SELECT $name, $key, $color, MAX(position) + 1 FROM statuses HAVING COUNT(*) < $max
+                ON CONFLICT (name_key) DO NOTHING
+                RETURNING id
+                """, ("$name", clean), ("$key", TagKey(clean)), ("$color", color), ("$max", MaxStatuses)).ExecuteScalar() as long?);
+        });
+        return id;
+    }
+
+    /// <summary>Returns false when another status has the name; nothing is changed then.</summary>
+    public bool RenameStatus(int id, string name)
+    {
+        var clean = CleanTagName(name);
+        if (clean.Length == 0) throw new ArgumentException("Enter a status name.", nameof(name));
+        var free = false;
+        InTransaction(connection =>
+        {
+            free = Command(connection, "SELECT 1 FROM statuses WHERE name_key=$key AND id<>$id", ("$key", TagKey(clean)), ("$id", id)).ExecuteScalar() is null;
+            if (free) Execute(connection, "UPDATE statuses SET name=$name, name_key=$key WHERE id=$id", ("$name", clean), ("$key", TagKey(clean)), ("$id", id));
+        });
+        return free;
+    }
+
+    public void SetStatusColor(int id, int color) => InTransaction(connection =>
+        Execute(connection, "UPDATE statuses SET color=$color WHERE id=$id", ("$color", color), ("$id", id)));
+
+    /// <summary>Exchanges a status with the one before (-1) or after it (1).</summary>
+    public void MoveStatus(int id, int direction) => InTransaction(connection =>
+    {
+        var order = new List<int>();
+        using (var reader = Command(connection, "SELECT id FROM statuses ORDER BY position, id").ExecuteReader())
+            while (reader.Read()) order.Add(reader.GetInt32(0));
+        var from = order.IndexOf(id);
+        var to = from + direction;
+        if (from < 0 || to < 0 || to >= order.Count) return;
+        (order[from], order[to]) = (order[to], order[from]);
+        for (var i = 0; i < order.Count; i++) Execute(connection, "UPDATE statuses SET position=$position WHERE id=$id", ("$position", i), ("$id", order[i]));
+    });
+
+    /// <summary>Deletes a status and gives its songs another one. Nothing happens when that one does not exist.</summary>
+    public void DeleteStatus(int id, int targetId) => InTransaction(connection =>
+    {
+        if (id == SongStatus.ToSort || id == targetId || Command(connection, "SELECT 1 FROM statuses WHERE id=$id", ("$id", targetId)).ExecuteScalar() is null) return;
+        Execute(connection, "UPDATE songs SET status=$target WHERE status=$id", ("$target", targetId), ("$id", id));
+        Execute(connection, "DELETE FROM statuses WHERE id=$id", ("$id", id));
     });
 
     // Tags

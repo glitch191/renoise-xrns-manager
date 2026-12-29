@@ -18,7 +18,6 @@ public partial class DetailsView : UserControl
     public DetailsView()
     {
         InitializeComponent();
-        foreach (var status in SongStatusInfo.All) StatusBox.Items.Add(status.Label());
         _noteTimer.Tick += (_, _) => SaveNote();
     }
 
@@ -59,7 +58,8 @@ public partial class DetailsView : UserControl
             if (song.NeedsMatch) ShowMatches(song);
         }
         ShowGeneration(songs);
-        StatusBox.SelectedIndex = songs.All(s => s.Status == songs[0].Status) ? (int)songs[0].Status : -1;
+        if (!ReferenceEquals(StatusBox.ItemsSource, _vm.Statuses)) StatusBox.ItemsSource = _vm.Statuses;
+        StatusBox.SelectedItem = songs.All(s => s.Status == songs[0].Status) ? _vm.Statuses.FirstOrDefault(s => s.Id == songs[0].Status) : null;
         ShowTags(songs);
         _updating = false;
     }
@@ -131,9 +131,9 @@ public partial class DetailsView : UserControl
 
     private async void OnStatusChosen(object sender, SelectionChangedEventArgs e)
     {
-        if (_updating || _vm is null || StatusBox.SelectedIndex < 0) return;
+        if (_updating || _vm is null || StatusBox.SelectedItem is not SongStatus status) return;
         var ids = _vm.Selected.Select(s => s.Id).ToList();
-        await _vm.SetStatusAsync(_vm.Selected, (SongStatus)StatusBox.SelectedIndex);
+        await _vm.SetStatusAsync(_vm.Selected, status.Id);
         Main.SelectSongs(ids);
     }
 

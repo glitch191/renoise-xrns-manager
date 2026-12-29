@@ -72,7 +72,7 @@ public sealed class TestLibrary : IDisposable
     public long Mark(string relative, string tag = "Test")
     {
         var song = Song(relative);
-        Database.SetStatus(new Dictionary<long, SongStatus> { [song.Id] = SongStatus.Potential });
+        Database.SetStatus(new Dictionary<long, int> { [song.Id] = SongStatus.Potential });
         Database.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [song.Id] = [Database.GetOrCreateTag(tag)] });
         Database.SetNote(song.Id, "Note of " + relative);
         return song.Id;

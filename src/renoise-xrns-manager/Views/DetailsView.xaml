@@ -36,7 +36,7 @@
         </WrapPanel>
 
         <TextBlock Text="Status" Style="{StaticResource SectionLabel}"/>
-        <ComboBox x:Name="StatusBox" SelectionChanged="OnStatusChosen" AutomationProperties.Name="Status"/>
+        <ComboBox x:Name="StatusBox" DisplayMemberPath="Name" SelectionChanged="OnStatusChosen" AutomationProperties.Name="Status"/>
 
         <TextBlock Text="Tags" Style="{StaticResource SectionLabel}"/>
         <WrapPanel x:Name="TagList"/>

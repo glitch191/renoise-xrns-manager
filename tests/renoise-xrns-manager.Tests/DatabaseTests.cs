@@ -80,6 +80,58 @@ public sealed class DatabaseTests : IDisposable
     }
 
     [Fact]
+    public void Statuses_can_be_added_renamed_recolored_moved_and_deleted()
+    {
+        foreach (var name in new[] { "a", "b" }) _library.AddSong(name + ".xrns");
+        _library.Sync();
+        long a = _library.Song("a.xrns").Id, b = _library.Song("b.xrns").Id;
+        Assert.Equal(SongStatus.Defaults, Db.GetStatuses());
+
+        var mixed = Db.AddStatus("  Mixed   down ", 0x123456)!.Value;
+        Assert.Equal(new SongStatus(mixed, "Mixed down", 0x123456), Db.GetStatuses()[^1]);
+        Assert.Null(Db.AddStatus("MIXED DOWN", 0));
+        Assert.False(Db.RenameStatus(mixed, "draft"));
+        Assert.True(Db.RenameStatus(mixed, "Mixed"));
+        Assert.True(Db.RenameStatus(SongStatus.ToSort, "Inbox"));
+        Db.SetStatusColor(SongStatus.Draft, 0xABCDEF);
+        Db.MoveStatus(mixed, -1);
+        Db.MoveStatus(SongStatus.ToSort, -1); // already the first
+        Assert.Equal(["Inbox", "Draft", "Potential", "In progress", "Finalizing", "Mixed", "Release"], Db.GetStatuses().Select(s => s.Name));
+        Assert.Equal(0xABCDEF, Db.GetStatuses()[1].Color);
+
+        Db.SetStatus(new Dictionary<long, int> { [a] = mixed, [b] = SongStatus.Draft });
+        Db.DeleteStatus(mixed, 999); // unknown target
+        Db.DeleteStatus(SongStatus.ToSort, SongStatus.Draft); // new songs need it
+        Assert.Equal(7, Db.GetStatuses().Count);
+        Db.DeleteStatus(mixed, SongStatus.Release);
+        Assert.Equal(SongStatus.Release, _library.Song("a.xrns").Status);
+        Assert.Equal(SongStatus.Draft, _library.Song("b.xrns").Status);
+        Db.SetStatus(new Dictionary<long, int> { [a] = mixed }); // undo after the status was deleted
+        Assert.Equal(SongStatus.Release, _library.Song("a.xrns").Status);
+
+        for (var i = 7; i <= Database.MaxStatuses; i++) Assert.True(Db.AddStatus("More " + i, 0) > mixed);
+        Assert.Null(Db.AddStatus("Too many", 0));
+        Assert.Equal(Db.GetStatuses(), new Database(Db.FilePath).GetStatuses());
+    }
+
+    [Fact]
+    public void Older_library_gets_the_default_statuses_and_keeps_its_songs()
+    {
+        _library.AddSong("a.xrns");
+        _library.Sync();
+        var id = _library.Mark("a.xrns");
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + Db.FilePath))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DROP TABLE statuses; PRAGMA user_version=2";
+            command.ExecuteNonQuery();
+        }
+        Assert.Equal(SongStatus.Defaults, new Database(Db.FilePath).GetStatuses());
+        _library.AssertMarked(id, "a.xrns", "a.xrns");
+    }
+
+    [Fact]
     public void Only_missing_songs_can_be_deleted()
     {
         _library.AddSong("a.xrns");

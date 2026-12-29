@@ -8,7 +8,7 @@ public sealed record SongFilter
 {
     public string? Folder { get; init; }
     public string Search { get; init; } = "";
-    public IReadOnlySet<SongStatus> Statuses { get; init; } = new HashSet<SongStatus>();
+    public IReadOnlySet<int> Statuses { get; init; } = new HashSet<int>();
     /// <summary>The song must have all of these tags.</summary>
     public IReadOnlySet<long> Tags { get; init; } = new HashSet<long>();
     public bool Untagged { get; init; }

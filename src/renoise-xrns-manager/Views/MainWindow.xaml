@@ -65,7 +65,7 @@
 
     <!-- Status column -->
     <DataTemplate x:Key="ColumnTemplate" DataType="{x:Type v:StatusColumn}">
-      <Border x:Name="Frame" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}"
+      <Border x:Name="Frame" Background="{StaticResource PanelBrush}" BorderBrush="{Binding Brush}" BorderThickness="2" CornerRadius="{StaticResource Radius}"
               AllowDrop="True" DragEnter="OnColumnDragOver" DragOver="OnColumnDragOver" DragLeave="OnColumnDragLeave" Drop="OnColumnDrop">
         <Grid>
           <Button x:Name="Strip" Style="{StaticResource FlatButton}" Visibility="Collapsed" Click="OnToggleColumn" VerticalContentAlignment="Top" Padding="0,10"
@@ -79,7 +79,7 @@
             <Button DockPanel.Dock="Top" Style="{StaticResource FlatButton}" HorizontalContentAlignment="Stretch" Click="OnToggleColumn" ToolTip="Collapse this column">
               <DockPanel>
                 <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" Foreground="{StaticResource MutedTextBrush}"/>
-                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
               </DockPanel>
             </Button>
             <v:SongListBox ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SongCard}" ItemContainerStyle="{StaticResource SongContainer}" Padding="5,2,1,2"
@@ -149,7 +149,7 @@
             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
           </DockPanel>
           <TextBlock Grid.Column="1" Text="{Binding FolderText}" ToolTip="{Binding FolderText}" Margin="8,0" TextTrimming="CharacterEllipsis" Foreground="{StaticResource MutedTextBrush}"/>
-          <TextBlock Grid.Column="2" Text="{Binding StatusLabel}" Margin="8,0"/>
+          <TextBlock Grid.Column="2" Text="{Binding StatusLabel}" ToolTip="{Binding StatusLabel}" Margin="8,0" TextTrimming="CharacterEllipsis"/>
           <TextBlock Grid.Column="3" Text="{Binding Bpm}" Margin="8,0" TextAlignment="Right"/>
           <TextBlock Grid.Column="4" Text="{Binding Modified}" Margin="8,0"/>
           <TextBlock Grid.Column="5" Text="{Binding Size}" Margin="8,0" TextAlignment="Right"/>
@@ -177,6 +177,7 @@
         <DockPanel>
           <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Top" x:Name="WindowButtons">
             <WrapPanel.Resources><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Margin" Value="0,0,4,4"/></Style></WrapPanel.Resources>
+            <Button Content="Statuses" Click="OnManageStatuses" ToolTip="Rename, recolor, move, add or delete statuses"/>
             <Button Content="Tags" Click="OnManageTags" ToolTip="Rename, merge, recolor or delete tags"/>
             <Button Content="Settings" Click="OnSettings"/>
             <Button Content="Help" Click="OnHelp" ToolTip="Keyboard shortcuts (F1)"/>

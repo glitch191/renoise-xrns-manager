@@ -26,7 +26,7 @@ public sealed class BoardTests : IDisposable
         AudioTests.WriteTone(_library.File("Song 5.wav"), new NAudio.Wave.WaveFormat(44100, 16, 2), 30);
         _library.Sync();
         var releaseId = _library.Song("Song 5.xrns").Id;
-        _library.Database.SetStatus(new Dictionary<long, SongStatus> { [releaseId] = SongStatus.Release });
+        _library.Database.SetStatus(new Dictionary<long, int> { [releaseId] = SongStatus.Release });
 
         var finished = new TaskCompletionSource();
         var thread = new Thread(() =>
@@ -56,7 +56,7 @@ public sealed class BoardTests : IDisposable
             foreach (var theme in new[] { "Colors", "Controls" })
                 app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri($"pack://application:,,,/renoise-xrns-manager;component/Themes/{theme}.xaml") });
             app.Resources["UiScale"] = new ScaleTransform(1.25, 1.25);
-            var settings = new Settings { MusicFolder = _library.Music, ExcludedFolders = [], CollapsedColumns = [(int)SongStatus.InProgress] };
+            var settings = new Settings { MusicFolder = _library.Music, ExcludedFolders = [], CollapsedColumns = [SongStatus.InProgress], ShowFolders = false, ShowDetails = false };
             using var service = new LibraryService(_library.Database);
             using var player = new AudioPlayer { Volume = 0 };
             var renoise = new RenoiseHost(settings);
@@ -74,6 +74,7 @@ public sealed class BoardTests : IDisposable
             await DropAsync(vm, ["Song 3"], Column(window, SongStatus.Draft), new Point(60, 14));
             await DropAsync(vm, ["Song 4"], Column(window, SongStatus.InProgress), new Point(20, 300));
             await CheckGhostAsync(window);
+            await CheckStatusesAsync(window, vm);
 
             await CheckSearchAndProgressAsync(window, vm);
 
@@ -151,6 +152,37 @@ public sealed class BoardTests : IDisposable
         Assert.InRange(After(0.05, 60).X, 50, 400); // late at first
         Assert.InRange(After(0.6, 60).X, 499, 501); // then exactly at the pointer
         foreach (var time in new[] { 0.05, 0.1, 0.2 }) Assert.InRange(After(time, 360).X - After(time, 60).X, -5, 5);
+    }
+
+    private static async Task CheckStatusesAsync(MainWindow window, MainViewModel vm)
+    {
+        string[] Titles() => [.. Descendants(window).OfType<System.Windows.Controls.Border>().Where(b => b.Name == "Frame")
+            .OrderBy(b => b.TranslatePoint(new Point(), window).X).Select(b => ((StatusColumn)b.DataContext).Title)];
+        static Color Outline(FrameworkElement column) => ((SolidColorBrush)((System.Windows.Controls.Border)column).BorderBrush).Color;
+        Assert.Equal(["To sort", "Draft", "Potential", "In progress", "Finalizing", "Release"], Titles());
+        Color first = Outline(Column(window, SongStatus.ToSort)), last = Outline(Column(window, SongStatus.Release));
+        Assert.True(first.R > first.G && last.G > last.R, "From red to green.");
+
+        // A new column works like the others, also after it was moved.
+        var id = (await vm.Library.UpdateAsync(db => db.AddStatus("Mixed", 0x112233)))!.Value;
+        await Until(() => Titles().Contains("Mixed"));
+        await DropAsync(vm, ["Song 1"], Column(window, id), new Point(80, 60));
+        await vm.Library.UpdateAsync(db => { db.MoveStatus(id, -1); db.RenameStatus(id, "Mix"); db.SetStatusColor(id, 0x445566); });
+        await Until(() => Titles() is [.., "Mix", "Release"]);
+        Assert.Equal(Color.FromRgb(0x44, 0x55, 0x66), Outline(Column(window, id)));
+        Assert.Equal("Mix", vm.AllSongs.Single(s => s.Name == "Song 1").StatusLabel);
+        await DropAsync(vm, ["Song 3"], Column(window, id), new Point(80, 60));
+        await Until(() => Descendants(Column(window, id)).OfType<System.Windows.Controls.ListBoxItem>().Count() == 2);
+        window.SelectSongs([vm.AllSongs.Single(s => s.Name == "Song 3").Id]);
+        Assert.Equal("Song 3", vm.Current?.Name); // the selection follows the moved column
+
+        vm.Filter = vm.Filter with { Statuses = new HashSet<int> { id } };
+        Assert.Equal("Status: Mix", vm.StatusFilterLabel);
+        await vm.Library.UpdateAsync(db => db.DeleteStatus(id, SongStatus.Draft));
+        await Until(() => !Titles().Contains("Mix"));
+        Assert.Equal("Status: any", vm.StatusFilterLabel);
+        Assert.Equal("Draft", vm.AllSongs.Single(s => s.Name == "Song 1").StatusLabel);
+        await DropAsync(vm, ["Song 1"], Column(window, SongStatus.Release), new Point(80, 60));
     }
 
     private static async Task CheckSearchAndProgressAsync(MainWindow window, MainViewModel vm)
@@ -251,11 +283,11 @@ public sealed class BoardTests : IDisposable
         Assert.Equal(move, Call("Drop", data, 0, point, move));
     }
 
-    private static FrameworkElement Column(DependencyObject window, SongStatus status) =>
+    private static FrameworkElement Column(DependencyObject window, int status) =>
         Descendants(window).OfType<System.Windows.Controls.Border>().First(b => b.Name == "Frame" && b.DataContext is StatusColumn c && c.Status == status);
 
     private static List<SongListBox> Lists(DependencyObject window) =>
-        [.. Descendants(window).OfType<SongListBox>().Where(l => l.DataContext is StatusColumn).OrderBy(l => ((StatusColumn)l.DataContext).Status)];
+        [.. Descendants(window).OfType<SongListBox>().Where(l => l.DataContext is StatusColumn).OrderBy(l => l.TranslatePoint(new Point(), (UIElement)window).X)];
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
     {

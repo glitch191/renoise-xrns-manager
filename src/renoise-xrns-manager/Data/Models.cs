@@ -1,18 +1,18 @@
 namespace RenoiseXrnsManager.Data;
 
-public enum SongStatus { ToSort = 0, Draft = 1, Potential = 2, InProgress = 3, Finalizing = 4, Release = 5 }
-
-public static class SongStatusInfo
+/// <summary>One column of the board. The user can change the name, the color (0xRRGGBB) and the order.</summary>
+public sealed record SongStatus(int Id, string Name, int Color)
 {
-    public static readonly SongStatus[] All =
-        [SongStatus.ToSort, SongStatus.Draft, SongStatus.Potential, SongStatus.InProgress, SongStatus.Finalizing, SongStatus.Release];
+    /// <summary>The status of new songs. It can be renamed, but not deleted.</summary>
+    public const int ToSort = 0;
+    public const int Draft = 1, Potential = 2, InProgress = 3, Finalizing = 4, Release = 5;
 
-    public static string Label(this SongStatus status) => status switch
-    {
-        SongStatus.ToSort => "To sort",
-        SongStatus.InProgress => "In progress",
-        _ => status.ToString(),
-    };
+    /// <summary>The statuses of a new library, from red to green.</summary>
+    public static readonly SongStatus[] Defaults =
+    [
+        new(ToSort, "To sort", 0xC9605A), new(Draft, "Draft", 0xCF8050), new(Potential, "Potential", 0xCFA24E),
+        new(InProgress, "In progress", 0xC4B955), new(Finalizing, "Finalizing", 0x98B65A), new(Release, "Release", 0x62B06E),
+    ];
 }
 
 /// <summary>One row of the songs table.</summary>
@@ -29,7 +29,8 @@ public sealed record Song
     public string? Sha256 { get; init; }
     public double? Bpm { get; init; }
     public string? ReadError { get; init; }
-    public SongStatus Status { get; init; }
+    /// <summary>Id of the status.</summary>
+    public int Status { get; init; }
     public string Note { get; init; } = "";
     public DateTime? MissingSinceUtc { get; init; }
     public IReadOnlyList<long> TagIds { get; init; } = [];

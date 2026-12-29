@@ -22,6 +22,7 @@ public sealed record LibrarySnapshot(
     bool RootExists,
     IReadOnlyList<SongEntry> Songs,
     IReadOnlyList<Tag> Tags,
+    IReadOnlyList<SongStatus> Statuses,
     IReadOnlyList<string> Folders,
     IReadOnlyList<MatchCandidate> Candidates,
     int PendingReads);
@@ -200,7 +201,7 @@ public sealed class LibraryService : IDisposable
                 .Select(s => new SongEntry(s, s.IsMissing ? null : scan.Wavs.GetValueOrDefault(Path.ChangeExtension(s.Path, ".wav"))))
                 .ToList();
             snapshot = new LibrarySnapshot(++_version, scope?.Root, scan?.RootExists ?? true, songs,
-                Database.GetTags(), scan?.Folders ?? [], Database.GetMatchCandidates(), _pendingReads);
+                Database.GetTags(), Database.GetStatuses(), scan?.Folders ?? [], Database.GetMatchCandidates(), _pendingReads);
         }
         Changed?.Invoke(snapshot);
     }

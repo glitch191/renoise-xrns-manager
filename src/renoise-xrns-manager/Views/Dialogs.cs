@@ -105,8 +105,6 @@ public static class HelpContent
         ("Shift or Ctrl + arrows, click", "Select several songs"),
         ("Ctrl + A", "Select all songs of the current column or list"),
         ("Space", "Play or pause the selected song"),
-        ("1 to 5", "Status: Draft, Potential, In progress, Finalizing, Release"),
-        ("0", "Status: To sort"),
         ("T", "Add or remove tags"),
         ("Enter, double-click", "Open the song in Renoise"),
         ("Ctrl + Z", "Undo the last status or tag change"),
@@ -120,10 +118,17 @@ public static class HelpContent
         ("Esc", "Close a dialog, or leave a text field"),
     ];
 
-    public static FrameworkElement Create(FrameworkElement resources)
+    private static IEnumerable<(string Keys, string Action)> StatusKeys(IReadOnlyList<Data.SongStatus> statuses)
+    {
+        var others = statuses.Where(s => s.Id != Data.SongStatus.ToSort).Select(s => s.Name).ToList();
+        if (others.Count > 0) yield return (others.Count == 1 ? "1" : $"1 to {others.Count}", "Status: " + string.Join(", ", others));
+        yield return ("0", "Status: " + (statuses.FirstOrDefault(s => s.Id == Data.SongStatus.ToSort)?.Name ?? "n/a"));
+    }
+
+    public static FrameworkElement Create(FrameworkElement resources, IReadOnlyList<Data.SongStatus> statuses)
     {
         var grid = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(220) }, new ColumnDefinition() } };
-        foreach (var (keys, action) in Shortcuts)
+        foreach (var (keys, action) in Shortcuts.Take(4).Concat(StatusKeys(statuses)).Concat(Shortcuts.Skip(4)))
         {
             var row = grid.RowDefinitions.Count;
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

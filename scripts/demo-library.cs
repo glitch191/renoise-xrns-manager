@@ -42,7 +42,7 @@ var database = new Database(paths.DatabaseFile);
 LibrarySync.Run(database, new LibraryScope(music, ["User Library"]), _ => true);
 var tags = tagNames.Select(database.GetOrCreateTag).ToArray();
 var songs = database.GetSongs();
-database.SetStatus(songs.ToDictionary(s => s.Id, _ => (SongStatus)(random.Next(100) switch { < 25 => 0, < 45 => 1, < 62 => 2, < 80 => 3, < 90 => 4, _ => 5 })));
+database.SetStatus(songs.ToDictionary(s => s.Id, _ => random.Next(100) switch { < 25 => 0, < 45 => 1, < 62 => 2, < 80 => 3, < 90 => 4, _ => 5 }));
 database.SetSongTags(songs.ToDictionary(s => s.Id, _ => (IReadOnlyList<long>)tags.Where(_ => random.Next(100) < 22).ToList()));
 foreach (var song in songs.Where(_ => random.Next(100) < 30)) database.SetNote(song.Id, "Fictional note: shorten the intro and check the bass level.");
 Console.WriteLine($"Created {count} fictional songs. Start the application with:\nrenoise-xrns-manager.exe --data-dir \"{paths.DataDir}\"");

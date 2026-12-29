@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private readonly DialogHost _dialogs;
     private readonly DispatcherTimer _messageTimer = new() { Interval = TimeSpan.FromSeconds(12) };
     private readonly List<SongListBox> _lists = [];
+    private readonly HashSet<SongListBox> _knownLists = [];
     private bool _syncingSelection, _updatingSlider, _draggingSlider, _quitting, _adapting, _queueShown;
     private bool _narrowFolders, _narrowDetails; // choices in a narrow window are not remembered
     private int _expandCounter;
@@ -70,6 +71,7 @@ public partial class MainWindow : Window
         PositionSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => { _draggingSlider = false; Seek(); }));
         MainArea.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnAnyClick));
         Root.SizeChanged += (_, _) => AdaptLayout();
+        vm.Columns.CollectionChanged += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, FitColumns);
         SongArea.SizeChanged += (_, _) => { FitColumns(); ListColumns.Current.Adapt(SongArea.ActualWidth); };
         Activated += (_, _) => vm.Library.RequestScan(); // safety net for drives that report no events
         SourceInitialized += (_, _) => { UseDarkTitleBar(); RestorePlacement(); };
@@ -124,6 +126,13 @@ public partial class MainWindow : Window
         var list = (SongListBox)sender;
         if (_lists.Contains(list)) return;
         _lists.Add(list);
+        if (!_knownLists.Add(list)) return; // its column was moved
+        list.Unloaded += (_, _) =>
+        {
+            if (list.IsLoaded) return;
+            _lists.Remove(list);
+            if (list.DataContext is not StatusColumn column || !_vm.Columns.Contains(column)) _knownLists.Remove(list);
+        };
         list.SelectionChanged += (_, args) => OnListSelectionChanged(list, args);
         list.OpenRequested += OpenSelected;
         list.DragRequested += DragSelected;
@@ -209,19 +218,26 @@ public partial class MainWindow : Window
             FocusSong(_vm.Selected[0], null);
             return;
         }
-        var list = _lists.FirstOrDefault(l => l.IsVisible && l.Items.Count > 0);
+        var list = OrderedLists.FirstOrDefault(l => l.IsVisible && l.Items.Count > 0);
         if (list is null || !list.FocusItem(list.Items.Cast<object>().First(i => SongListBox.SongOf(i) is not null))) Focus();
     }
 
     // Changes
 
-    private async void ChangeStatus(SongStatus status)
+    /// <summary>0 is the status of new songs, 1 to 9 are the others in the order of the columns.</summary>
+    private void ChangeStatusByKey(int digit)
+    {
+        var status = digit == 0 ? _vm.Statuses.FirstOrDefault(s => s.Id == SongStatus.ToSort) : _vm.Statuses.Where(s => s.Id != SongStatus.ToSort).ElementAtOrDefault(digit - 1);
+        if (status is not null) ChangeStatus(status.Id);
+    }
+
+    private async void ChangeStatus(int status)
     {
         var songs = _vm.Selected;
         if (songs.Count == 0) { _vm.Message = "Select one or more songs first."; return; }
         // On the board the song leaves its column, so the next one takes its place.
         SongItem? next = null;
-        var column = _vm.IsListView ? null : _vm.Columns.First(c => c.Status == songs[^1].Status);
+        var column = _vm.IsListView ? null : _vm.Columns.FirstOrDefault(c => c.Status == songs[^1].Status);
         if (column is not null && column.Status != status)
         {
             var last = column.Items.IndexOf(songs[^1]);
@@ -436,8 +452,8 @@ public partial class MainWindow : Window
             case Key.Space when focused is not ButtonBase: _vm.PlayOrPause(); return true;
             case Key.Enter when focusList is not null: OpenSelected(); return true;
             case Key.T: EditTags(); return true;
-            case >= Key.D0 and <= Key.D5: ChangeStatus((SongStatus)(key - Key.D0)); return true;
-            case >= Key.NumPad0 and <= Key.NumPad5: ChangeStatus((SongStatus)(key - Key.NumPad0)); return true;
+            case >= Key.D0 and <= Key.D9: ChangeStatusByKey(key - Key.D0); return true;
+            case >= Key.NumPad0 and <= Key.NumPad9: ChangeStatusByKey(key - Key.NumPad0); return true;
             case Key.Left or Key.Right when focusList is not null && focusList != SongTable: MoveToColumn(focusList, key == Key.Right ? 1 : -1); return true;
         }
         return false;
@@ -447,9 +463,12 @@ public partial class MainWindow : Window
 
     private bool IsInPopup => Keyboard.FocusedElement is Visual visual && PresentationSource.FromVisual(visual) != PresentationSource.FromVisual(this);
 
+    /// <summary>From left to right.</summary>
+    private IEnumerable<SongListBox> OrderedLists => _lists.OrderBy(l => l.DataContext is StatusColumn column ? _vm.Columns.IndexOf(column) : -1);
+
     private void MoveToColumn(SongListBox from, int direction)
     {
-        var columns = _lists.Where(l => l != SongTable).OrderBy(l => ((StatusColumn)l.DataContext).Status).ToList();
+        var columns = OrderedLists.Where(l => l != SongTable).ToList();
         var index = Math.Max(from.Items.IndexOf(from.FocusedItem ?? from.SelectedItem), 0);
         for (var i = columns.IndexOf(from) + direction; i >= 0 && i < columns.Count; i += direction)
         {
@@ -538,10 +557,10 @@ public partial class MainWindow : Window
     /// <summary>Collapses columns instead of squeezing them when the window is too narrow for all.</summary>
     private void FitColumns()
     {
-        var available = SongArea.ActualWidth - ColumnsPanel.Gap * (_vm.Columns.Length - 1);
+        var available = SongArea.ActualWidth - ColumnsPanel.Gap * (_vm.Columns.Count - 1);
         if (available <= 0) return;
         var candidates = _vm.Columns.Where(c => !c.UserCollapsed).OrderByDescending(c => c.LastExpanded).ToList();
-        var fitting = Math.Max(1, (int)((available - _vm.Columns.Length * ColumnsPanel.CollapsedWidth) / (ColumnsPanel.MinColumnWidth - ColumnsPanel.CollapsedWidth)));
+        var fitting = Math.Max(1, (int)((available - _vm.Columns.Count * ColumnsPanel.CollapsedWidth) / (ColumnsPanel.MinColumnWidth - ColumnsPanel.CollapsedWidth)));
         for (var i = 0; i < candidates.Count; i++) candidates[i].AutoCollapsed = i >= fitting;
         InvalidateColumns();
     }
@@ -558,7 +577,7 @@ public partial class MainWindow : Window
         var column = (StatusColumn)((FrameworkElement)sender).DataContext;
         if (column.IsCollapsed) { column.UserCollapsed = column.AutoCollapsed = false; column.LastExpanded = ++_expandCounter; }
         else column.UserCollapsed = true;
-        _vm.Settings.CollapsedColumns = [.. _vm.Columns.Where(c => c.UserCollapsed).Select(c => (int)c.Status)];
+        _vm.Settings.CollapsedColumns = [.. _vm.Columns.Where(c => c.UserCollapsed).Select(c => c.Status)];
         _vm.SaveSettings();
         FitColumns();
     }
@@ -577,11 +596,11 @@ public partial class MainWindow : Window
     {
         var accepted = e.Data.GetDataPresent(DragFormat);
         e.Effects = accepted ? DragDropEffects.Move : DragDropEffects.None;
-        if (accepted) ((Border)sender).BorderBrush = (Brush)FindResource("AccentBrush");
+        if (accepted) ((Border)sender).Background = (Brush)FindResource("PressedBrush");
         e.Handled = true;
     }
 
-    private void OnColumnDragLeave(object sender, DragEventArgs e) => ((Border)sender).BorderBrush = (Brush)FindResource("BorderBrush");
+    private void OnColumnDragLeave(object sender, DragEventArgs e) => ((Border)sender).ClearValue(Border.BackgroundProperty);
 
     private async void OnColumnDrop(object sender, DragEventArgs e)
     {
@@ -598,9 +617,9 @@ public partial class MainWindow : Window
     private void OnStatusFilterOpened(object? sender, EventArgs e)
     {
         StatusFilterItems.Children.Clear();
-        foreach (var status in SongStatusInfo.All)
-            AddFilterBox(StatusFilterItems, status.Label(), null, _vm.Filter.Statuses.Contains(status), on =>
-                _vm.Filter = _vm.Filter with { Statuses = Toggle(_vm.Filter.Statuses, status, on) });
+        foreach (var status in _vm.Statuses)
+            AddFilterBox(StatusFilterItems, status.Name, null, _vm.Filter.Statuses.Contains(status.Id), on =>
+                _vm.Filter = _vm.Filter with { Statuses = Toggle(_vm.Filter.Statuses, status.Id, on) });
     }
 
     private void OnTagFilterOpened(object? sender, EventArgs e)
@@ -666,9 +685,10 @@ public partial class MainWindow : Window
 
     // Dialogs
 
-    private void ShowHelp() => _ = _dialogs.ShowAsync("Keyboard shortcuts", HelpContent.Create(this), 640);
+    private void ShowHelp() => _ = _dialogs.ShowAsync("Keyboard shortcuts", HelpContent.Create(this, _vm.Statuses), 640);
     private void OnHelp(object sender, RoutedEventArgs e) => ShowHelp();
 
+    private void OnManageStatuses(object sender, RoutedEventArgs e) => _ = _dialogs.ShowAsync("Statuses", new StatusManagerView(_vm, _dialogs), 680);
     private void OnManageTags(object sender, RoutedEventArgs e) => _ = _dialogs.ShowAsync("Tags", new TagManagerView(_vm, _dialogs), 680);
 
     private async void OnSettings(object sender, RoutedEventArgs e)

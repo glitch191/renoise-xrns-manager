@@ -10,7 +10,7 @@ namespace RenoiseXrnsManager.Views;
 /// <summary>State of the main window. All members are used on the interface thread only.</summary>
 public sealed class MainViewModel : Observable
 {
-    private sealed record UndoStep(string Description, IReadOnlyDictionary<long, SongStatus>? Statuses, IReadOnlyDictionary<long, IReadOnlyList<long>>? Tags);
+    private sealed record UndoStep(string Description, IReadOnlyDictionary<long, int>? Statuses, IReadOnlyDictionary<long, IReadOnlyList<long>>? Tags);
 
     private readonly AppPaths _paths;
     private readonly Stack<UndoStep> _undo = new();
@@ -30,7 +30,8 @@ public sealed class MainViewModel : Observable
         Player = player;
         (Queue, Renoise, QueueState) = (queue, renoise, queue.Snapshot);
         queue.Changed += OnQueueChanged;
-        foreach (var column in Columns) column.UserCollapsed = settings.CollapsedColumns.Contains((int)column.Status);
+        Statuses = library.Database.GetStatuses();
+        UpdateColumns();
         library.Changed += snapshot => Application.Current?.Dispatcher.BeginInvoke(() => Apply(snapshot));
         player.StateChanged += () => Application.Current?.Dispatcher.BeginInvoke(OnPlayerStateChanged);
         player.Failed += message => Application.Current?.Dispatcher.BeginInvoke(() => Message = message);
@@ -46,7 +47,9 @@ public sealed class MainViewModel : Observable
     public AudioPlayer Player { get; }
     public RenderQueue Queue { get; }
     public RenoiseHost Renoise { get; }
-    public StatusColumn[] Columns { get; } = [.. SongStatusInfo.All.Select(s => new StatusColumn(s))];
+    /// <summary>In the order of the columns.</summary>
+    public IReadOnlyList<SongStatus> Statuses { get; private set; }
+    public BulkList<StatusColumn> Columns { get; } = [];
     public BulkList<ListRow> Rows { get; } = [];
     public ObservableCollection<FolderNode> Folders { get; } = [];
     public IReadOnlyList<TagItem> Tags { get; private set; } = [];
@@ -123,7 +126,7 @@ public sealed class MainViewModel : Observable
     public string StatusFilterLabel => _filter.Statuses.Count switch
     {
         0 => "Status: any",
-        1 => "Status: " + _filter.Statuses.First().Label(),
+        1 => "Status: " + (Statuses.FirstOrDefault(s => _filter.Statuses.Contains(s.Id))?.Name ?? "n/a"),
         var n => $"Status: {n} selected",
     };
 
@@ -175,6 +178,8 @@ public sealed class MainViewModel : Observable
         var tags = snapshot.Tags.Select(t => new TagItem(t.Id, t.Name, t.Color)).ToList();
         if (!tags.SequenceEqual(Tags)) { Tags = tags; Raise(nameof(Tags)); }
         var tagById = Tags.ToDictionary(t => t.Id);
+        Statuses = snapshot.Statuses;
+        var statusNames = Statuses.ToDictionary(s => s.Id, s => s.Name);
         var open = snapshot.Candidates.Select(c => c.SongId).ToHashSet();
 
         var seen = new HashSet<long>();
@@ -183,8 +188,9 @@ public sealed class MainViewModel : Observable
             seen.Add(entry.Song.Id);
             var songTags = entry.Song.TagIds.Select(id => tagById.GetValueOrDefault(id)).OfType<TagItem>()
                 .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-            if (!_songs.TryGetValue(entry.Song.Id, out var item)) _songs[entry.Song.Id] = item = new SongItem(entry, root, songTags);
-            item.Update(entry, root, songTags, open.Contains(entry.Song.Id));
+            var status = statusNames.GetValueOrDefault(entry.Song.Status, "n/a");
+            if (!_songs.TryGetValue(entry.Song.Id, out var item)) _songs[entry.Song.Id] = item = new SongItem(entry, root, songTags, status);
+            item.Update(entry, root, songTags, status, open.Contains(entry.Song.Id));
         }
         foreach (var id in _songs.Keys.Where(id => !seen.Contains(id)).ToList()) _songs.Remove(id);
 
@@ -194,7 +200,10 @@ public sealed class MainViewModel : Observable
         Raise(nameof(FolderProblem));
         if (_filter.Tags.Any(id => !tagById.ContainsKey(id)))
             _filter = _filter with { Tags = _filter.Tags.Where(tagById.ContainsKey).ToHashSet() };
+        if (_filter.Statuses.Any(id => !statusNames.ContainsKey(id)))
+            _filter = _filter with { Statuses = _filter.Statuses.Where(statusNames.ContainsKey).ToHashSet() };
         Raise(nameof(TagFilterLabel));
+        Raise(nameof(StatusFilterLabel));
         UpdateFolders(snapshot);
         Refresh();
     }
@@ -203,6 +212,7 @@ public sealed class MainViewModel : Observable
     {
         if (_snapshot is null) return;
         BeforeRefresh?.Invoke();
+        UpdateColumns();
 
         var visible = Sort(_songs.Values.Where(s => _filter.Matches(s.Entry))).ToList();
         foreach (var column in Columns)
@@ -234,15 +244,31 @@ public sealed class MainViewModel : Observable
         SelectionUpdated?.Invoke();
     }
 
+    private void UpdateColumns()
+    {
+        var existing = Columns.ToDictionary(c => c.Status);
+        var columns = new List<StatusColumn>();
+        foreach (var status in Statuses)
+        {
+            if (!existing.TryGetValue(status.Id, out var column))
+                column = new StatusColumn(status) { UserCollapsed = Settings.CollapsedColumns.Contains(status.Id) };
+            column.Update(status);
+            if (column.LastExpanded <= 0) column.LastExpanded = -columns.Count; // the first columns keep their place
+            columns.Add(column);
+        }
+        Columns.Sync(columns);
+    }
+
     private IEnumerable<SongItem> Sort(IEnumerable<SongItem> songs)
     {
         var byName = StringComparer.CurrentCultureIgnoreCase;
         IOrderedEnumerable<SongItem> By<T>(Func<SongItem, T> key) => SortDescending ? songs.OrderByDescending(key) : songs.OrderBy(key);
+        var position = Statuses.Select((s, i) => (s.Id, i)).ToDictionary(p => p.Id, p => p.i);
         var sorted = SortColumn switch
         {
             "Date" => By(s => s.Song.ModifiedUtc),
             "BPM" => By(s => s.Song.Bpm ?? -1),
-            "Status" => By(s => s.Song.Status),
+            "Status" => By(s => position.GetValueOrDefault(s.Status)),
             _ => SortDescending ? songs.OrderByDescending(s => s.Name, byName) : songs.OrderBy(s => s.Name, byName),
         };
         return sorted.ThenBy(s => s.Name, byName).ThenBy(s => s.Id);
@@ -307,7 +333,7 @@ public sealed class MainViewModel : Observable
 
     // Changes made by the user
 
-    public async Task SetStatusAsync(IReadOnlyList<SongItem> songs, SongStatus status)
+    public async Task SetStatusAsync(IReadOnlyList<SongItem> songs, int status)
     {
         var changed = songs.Where(s => s.Status != status).ToList();
         if (changed.Count == 0) return;

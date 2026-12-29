@@ -16,7 +16,7 @@ public sealed record TagItem(long Id, string Name, int Color)
 }
 
 /// <summary>One song in the views. The object stays the same while its content is updated.</summary>
-public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem> tags) : Observable
+public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem> tags, string statusLabel) : Observable
 {
     private bool _isPlaying;
 
@@ -40,8 +40,8 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
         < 1024 * 1024 => (Song.Size / 1024.0).ToString("0", CultureInfo.InvariantCulture) + " KB",
         _ => (Song.Size / 1024.0 / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB",
     };
-    public SongStatus Status => Song.Status;
-    public string StatusLabel => Song.Status.Label();
+    public int Status => Song.Status;
+    public string StatusLabel { get; private set; } = statusLabel;
     public WavState WavState => Entry.WavState;
     public string WavLabel => Song.IsMissing ? "File missing" : WavStateLabel(WavState);
     public bool HasWarning => Song.ReadError is not null;
@@ -60,14 +60,15 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
         _ => "WAV ready",
     };
 
-    public void Update(SongEntry entry, string root, IReadOnlyList<TagItem> tags, bool needsMatch)
+    public void Update(SongEntry entry, string root, IReadOnlyList<TagItem> tags, string statusLabel, bool needsMatch)
     {
         // Lists inside records are compared by reference, so they are compared separately.
         var same = Entry.Song with { TagIds = entry.Song.TagIds } == entry.Song && Equals(Entry.Wav, entry.Wav)
-            && Tags.SequenceEqual(tags) && NeedsMatch == needsMatch;
+            && Tags.SequenceEqual(tags) && StatusLabel == statusLabel && NeedsMatch == needsMatch;
         Entry = entry;
         if (same) return;
         Tags = tags;
+        StatusLabel = statusLabel;
         NeedsMatch = needsMatch;
         Folder = RelativeFolder(root, entry.Song.Path);
         Raise(""); // every property
@@ -86,12 +87,32 @@ public sealed record ListRow(long Group, string Title, int Count, SongItem? Song
     public bool IsHeader => Song is null;
 }
 
+/// <summary>A column of the board. It stays the same while the user changes the name or the color of its status.</summary>
 public sealed class StatusColumn(SongStatus status) : Observable
 {
     private int _count;
     private bool _userCollapsed, _autoCollapsed;
-    public SongStatus Status => status;
-    public string Title => status.Label();
+    public int Status => Info.Id;
+    public SongStatus Info { get; private set; } = status;
+    public string Title => Info.Name;
+    public Brush Brush { get; private set; } = BrushFor(status.Color);
+
+    public static Brush BrushFor(int color)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb((byte)(color >> 16), (byte)(color >> 8), (byte)color));
+        brush.Freeze();
+        return brush;
+    }
+
+    public void Update(SongStatus status)
+    {
+        if (status == Info) return;
+        Info = status;
+        Brush = BrushFor(status.Color);
+        Raise(nameof(Title));
+        Raise(nameof(Brush));
+    }
+
     public BulkList<SongItem> Items { get; } = [];
     public int Count { get => _count; set => Set(ref _count, value); }
     /// <summary>Collapsed by the user. Remembered.</summary>
@@ -100,7 +121,7 @@ public sealed class StatusColumn(SongStatus status) : Observable
     public bool AutoCollapsed { get => _autoCollapsed; set { if (Set(ref _autoCollapsed, value)) Raise(nameof(IsCollapsed)); } }
     public bool IsCollapsed => _userCollapsed || _autoCollapsed;
     /// <summary>Higher values were expanded more recently and keep their place longer.</summary>
-    public int LastExpanded { get; set; } = -(int)status;
+    public int LastExpanded { get; set; }
 }
 
 public sealed class FolderNode(string path, string name) : Observable
