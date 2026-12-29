@@ -32,11 +32,18 @@ public sealed record Song
     /// <summary>Id of the status.</summary>
     public int Status { get; init; }
     public string Note { get; init; } = "";
+    /// <summary>Place in the manual order of its column. Lower values are higher up.</summary>
+    public long Position { get; init; }
+    /// <summary>Stays above the other songs of its column.</summary>
+    public bool IsPinned { get; init; }
     public DateTime? MissingSinceUtc { get; init; }
     public IReadOnlyList<long> TagIds { get; init; } = [];
 
     public bool IsMissing => MissingSinceUtc is not null;
 }
+
+/// <summary>Where a song was on the board, to undo a change.</summary>
+public sealed record SongPlace(long Id, int Status, long Position, bool IsPinned);
 
 public enum RenderState { Waiting = 0, Loading = 1, Rendering = 2, Done = 3, Failed = 4, Canceled = 5 }
 

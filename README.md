@@ -4,12 +4,13 @@ A Windows application that sorts [Renoise](https://www.renoise.com) songs. It li
 
 ![Main window with six status columns outlined from red to green, the tree of two music folders on the left and the details of the selected song on the right](docs/screenshots/main-view.png)
 
-*The board, with one song selected. All songs in the screenshots are fictional.*
+*The board, with compact cards in the first two columns and one song selected. All songs in the screenshots are fictional.*
 
 ## What it does
 
 - Finds the songs in one or more folders, and follows added, changed, moved and renamed files while it runs.
 - Shows them on a board or in a list that can be sorted and grouped by tag.
+- Sorts each column by name, date, BPM or size, or in the order you give it by dragging. Songs can be pinned to the top, and compact cards show more songs at once.
 - Moves songs from one status to another with drag and drop or with one key. You can rename, recolor, move, add and delete statuses.
 - Filters by folder, status, tag, WAV state, name and note.
 - Plays the WAV with the same name as the song, with a waveform, seeking and looping.
@@ -47,6 +48,8 @@ To remove the application, turn off **Start with Windows** in Settings, then del
 2. New songs arrive in the first status, **To sort**. Drag them to another column, or select them and press a number key.
 3. Press `T` to tag the selected songs. A tag disappears when no song uses it any more.
 
+The button with two arrows, next to **List**, sets the order and the cards of the whole board. The **...** button of a column does the same for that column only. With the order **Manual**, drag songs up or down in their column; songs that arrive in another way are placed at the top. To keep a song above the others in any order, right-click it and choose **Pin to the top of the column**.
+
 The **Statuses** button opens the status editor. There can be up to ten statuses. The one that receives new songs can be renamed, but not deleted.
 
 ![Status editor with the list of statuses on the left, and the name, color, position and delete options on the right](docs/screenshots/status-editor.png)
@@ -79,7 +82,7 @@ The **Statuses** button opens the status editor. There can be up to ten statuses
 | `0` | Set the status of new songs, **To sort** by default |
 | `T` | Add or remove tags |
 | `Enter`, double-click | Open the song in Renoise |
-| `Ctrl` + `Z` | Undo the last status or tag change |
+| `Ctrl` + `Z` | Undo the last change of a status, an order, a pin or tags |
 | `Ctrl` + `F` | Search |
 | `Ctrl` + `Backspace` | Clear all filters |
 | `Ctrl` + `1`, `Ctrl` + `2` | Board, list |
@@ -113,7 +116,7 @@ Everything is in `%LOCALAPPDATA%\renoise-xrns-manager`:
 
 | File | Content |
 | --- | --- |
-| `library.db` | Statuses, tags, notes and the queue |
+| `library.db` | Statuses, order, tags, notes and the queue |
 | `settings.json` | Settings |
 | `backups` | One copy of the library per day of use, the ten most recent |
 | `app.log` | Errors |

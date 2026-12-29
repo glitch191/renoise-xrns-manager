@@ -11,7 +11,7 @@ public sealed class DatabaseDamagedException(string message, Exception? inner = 
 /// </summary>
 public sealed class Database
 {
-    private const int SchemaVersion = 3;
+    private const int SchemaVersion = 4;
     public const int PaletteSize = 10;
     /// <summary>One for each digit key.</summary>
     public const int MaxStatuses = 10;
@@ -141,6 +141,15 @@ public sealed class Database
                 Execute(connection, "INSERT INTO statuses (id, name, name_key, color, position) VALUES ($id, $name, $key, $color, $id)",
                     ("$id", status.Id), ("$name", status.Name), ("$key", TagKey(status.Name)), ("$color", status.Color));
         }
+        if (version < 4)
+        {
+            Execute(connection, "ALTER TABLE songs ADD COLUMN position INTEGER NOT NULL DEFAULT 0; ALTER TABLE songs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
+            // The manual order starts in the order of the names.
+            var songs = new List<(long Id, string Name)>();
+            using (var reader = Command(connection, "SELECT id, path FROM songs").ExecuteReader())
+                while (reader.Read()) songs.Add((reader.GetInt64(0), SongName(reader.GetString(1))));
+            SetPositions(connection, songs.OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).Select(s => s.Id), 0);
+        }
         if (version < SchemaVersion) Execute(connection, $"PRAGMA user_version={SchemaVersion}");
         transaction.Commit();
     }
@@ -149,6 +158,8 @@ public sealed class Database
 
     /// <summary>SQLite only folds ASCII case, so a key folded by .NET is stored next to the path.</summary>
     public static string PathKey(string path) => path.ToUpperInvariant();
+
+    private static string SongName(string path) => Path.GetFileNameWithoutExtension(path);
 
     public List<Song> GetSongs()
     {
@@ -163,7 +174,7 @@ public sealed class Database
             }
         var songs = new List<Song>();
         using (var reader = Command(connection, """
-            SELECT id, path, file_id, size, modified_utc, created_utc, sha256, bpm, read_error, status, note, missing_since_utc FROM songs
+            SELECT id, path, file_id, size, modified_utc, created_utc, sha256, bpm, read_error, status, note, missing_since_utc, position, pinned FROM songs
             """).ExecuteReader())
             while (reader.Read())
             {
@@ -182,13 +193,15 @@ public sealed class Database
                     Status = reader.GetInt32(9),
                     Note = reader.GetString(10),
                     MissingSinceUtc = reader.IsDBNull(11) ? null : Utc(reader.GetInt64(11)),
+                    Position = reader.GetInt64(12),
+                    IsPinned = reader.GetBoolean(13),
                     TagIds = tags.TryGetValue(id, out var list) ? list : [],
                 });
             }
         return songs;
     }
 
-    /// <summary>Applies the result of a scan in one transaction. User data (status, tags, note) is never touched here.</summary>
+    /// <summary>Applies the result of a scan in one transaction. User data (status, place, tags, note) is never touched here.</summary>
     public void ApplyScan(IReadOnlyCollection<Song> updated, IReadOnlyCollection<Song> added, IReadOnlyDictionary<string, IReadOnlyList<long>> candidatesByPath)
     {
         if (updated.Count == 0 && added.Count == 0) return;
@@ -207,13 +220,15 @@ public sealed class Database
                 if (!song.IsMissing)
                     Execute(connection, "DELETE FROM match_candidates WHERE missing_song_id=$id", ("$id", song.Id));
             }
+            // New songs are placed at the top, several of them in the order of their names.
+            var positions = added.OrderBy(s => SongName(s.Path), StringComparer.CurrentCultureIgnoreCase).Zip(Top(connection, added.Count)).ToDictionary(p => p.First, p => p.Second);
             foreach (var song in added)
             {
                 Execute(connection, """
-                    INSERT INTO songs (path, path_key, file_id, size, modified_utc, created_utc, sha256, bpm, read_error, missing_since_utc)
-                    VALUES ($path, $key, $file, $size, $modified, $created, $sha, $bpm, $error, $missing)
+                    INSERT INTO songs (path, path_key, file_id, size, modified_utc, created_utc, sha256, bpm, read_error, missing_since_utc, position)
+                    VALUES ($path, $key, $file, $size, $modified, $created, $sha, $bpm, $error, $missing, $position)
                     ON CONFLICT (path_key) DO NOTHING
-                    """, SongParameters(song));
+                    """, [.. SongParameters(song), ("$position", positions[song])]);
                 if (!candidatesByPath.TryGetValue(song.Path, out var candidates)) continue;
                 foreach (var missing in candidates)
                     Execute(connection, """
@@ -239,12 +254,82 @@ public sealed class Database
             WHERE id=$id AND size=$size AND modified_utc=$modified
             """, ("$sha", sha256), ("$bpm", bpm), ("$error", readError), ("$id", read.Id), ("$size", read.Size), ("$modified", read.ModifiedUtc.Ticks)));
 
-    /// <summary>Statuses that no longer exist are skipped.</summary>
-    public void SetStatus(IReadOnlyDictionary<long, int> statuses) => InTransaction(connection =>
+    // Status and place on the board. The changes return the earlier places, to undo them.
+
+    /// <summary>Songs that get another status go to the top of its column. Statuses that no longer exist are skipped.</summary>
+    public IReadOnlyList<SongPlace> SetStatus(IReadOnlyDictionary<long, int> statuses)
     {
-        foreach (var (id, status) in statuses)
-            Execute(connection, "UPDATE songs SET status=$status WHERE id=$id AND EXISTS (SELECT 1 FROM statuses WHERE id=$status)", ("$status", status), ("$id", id));
+        List<SongPlace> before = [];
+        InTransaction(connection =>
+        {
+            before = GetPlaces(connection).Where(p => statuses.TryGetValue(p.Id, out var status) && status != p.Status).ToList();
+            foreach (var (place, position) in before.Zip(Top(connection, before.Count)))
+                Execute(connection, "UPDATE songs SET status=$status, position=$position WHERE id=$id AND EXISTS (SELECT 1 FROM statuses WHERE id=$status)",
+                    ("$status", statuses[place.Id]), ("$position", position), ("$id", place.Id));
+        });
+        return before;
+    }
+
+    /// <summary>
+    /// Gives songs a status and puts them, in the given order, before or after another song in the manual order of that
+    /// column. Without that song they go to the top.
+    /// </summary>
+    public IReadOnlyList<SongPlace> PlaceSongs(IReadOnlyList<long> ids, int status, long? neighbor, bool after)
+    {
+        List<SongPlace> before = [];
+        InTransaction(connection =>
+        {
+            if (Command(connection, "SELECT 1 FROM statuses WHERE id=$id", ("$id", status)).ExecuteScalar() is null) return;
+            var moved = ids.ToHashSet();
+            before = GetPlaces(connection).Where(p => p.Status == status || moved.Contains(p.Id)).ToList();
+            var column = before.Where(p => !moved.Contains(p.Id)).Select(p => p.Id).ToList();
+            var index = neighbor is { } id ? column.IndexOf(id) : -1;
+            column.InsertRange(index < 0 ? 0 : after ? index + 1 : index, ids);
+            foreach (var song in ids) Execute(connection, "UPDATE songs SET status=$status WHERE id=$id", ("$status", status), ("$id", song));
+            SetPositions(connection, column, 0);
+        });
+        return before;
+    }
+
+    public IReadOnlyList<SongPlace> SetPinned(IReadOnlyCollection<long> ids, bool pinned)
+    {
+        List<SongPlace> before = [];
+        InTransaction(connection =>
+        {
+            before = GetPlaces(connection).Where(p => ids.Contains(p.Id) && p.IsPinned != pinned).ToList();
+            foreach (var place in before) Execute(connection, "UPDATE songs SET pinned=$pinned WHERE id=$id", ("$pinned", pinned), ("$id", place.Id));
+        });
+        return before;
+    }
+
+    /// <summary>Statuses that no longer exist are skipped.</summary>
+    public void RestorePlaces(IReadOnlyList<SongPlace> places) => InTransaction(connection =>
+    {
+        foreach (var place in places)
+            Execute(connection, "UPDATE songs SET status=$status, position=$position, pinned=$pinned WHERE id=$id AND EXISTS (SELECT 1 FROM statuses WHERE id=$status)",
+                ("$status", place.Status), ("$position", place.Position), ("$pinned", place.IsPinned), ("$id", place.Id));
     });
+
+    /// <summary>In the manual order.</summary>
+    private static List<SongPlace> GetPlaces(SqliteConnection connection)
+    {
+        using var reader = Command(connection, "SELECT id, status, position, pinned FROM songs ORDER BY position, id").ExecuteReader();
+        var result = new List<SongPlace>();
+        while (reader.Read()) result.Add(new SongPlace(reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetBoolean(3)));
+        return result;
+    }
+
+    /// <summary>Positions above all songs.</summary>
+    private static IEnumerable<long> Top(SqliteConnection connection, int count)
+    {
+        var first = (long)Command(connection, "SELECT COALESCE(MIN(position), 0) FROM songs").ExecuteScalar()!;
+        return Enumerable.Range(0, count).Select(i => first - count + i);
+    }
+
+    private static void SetPositions(SqliteConnection connection, IEnumerable<long> ids, long position)
+    {
+        foreach (var id in ids) Execute(connection, "UPDATE songs SET position=$position WHERE id=$id", ("$position", position++), ("$id", id));
+    }
 
     public void SetNote(long id, string note) => InTransaction(connection =>
         Execute(connection, "UPDATE songs SET note=$note WHERE id=$id", ("$note", note), ("$id", id)));
@@ -282,6 +367,7 @@ public sealed class Database
                     path=n.path, file_id=n.file_id, size=n.size, modified_utc=n.modified_utc, created_utc=n.created_utc,
                     sha256=n.sha256, bpm=n.bpm, read_error=n.read_error, missing_since_utc=n.missing_since_utc, path_key='*' || songs.id,
                     status=CASE WHEN n.status<>0 THEN n.status ELSE songs.status END,
+                    position=CASE WHEN n.status<>0 THEN n.position ELSE songs.position END, pinned=MAX(n.pinned, songs.pinned),
                     note=CASE WHEN n.note='' THEN songs.note WHEN songs.note='' THEN n.note ELSE songs.note || char(10) || n.note END
                 FROM (SELECT * FROM songs WHERE id=$id) AS n
                 WHERE songs.id=$missing
@@ -354,11 +440,14 @@ public sealed class Database
         for (var i = 0; i < order.Count; i++) Execute(connection, "UPDATE statuses SET position=$position WHERE id=$id", ("$position", i), ("$id", order[i]));
     });
 
-    /// <summary>Deletes a status and gives its songs another one. Nothing happens when that one does not exist.</summary>
+    /// <summary>Deletes a status and puts its songs at the top of another one. Nothing happens when that one does not exist.</summary>
     public void DeleteStatus(int id, int targetId) => InTransaction(connection =>
     {
         if (id == SongStatus.ToSort || id == targetId || Command(connection, "SELECT 1 FROM statuses WHERE id=$id", ("$id", targetId)).ExecuteScalar() is null) return;
-        Execute(connection, "UPDATE songs SET status=$target WHERE status=$id", ("$target", targetId), ("$id", id));
+        Execute(connection, """
+            UPDATE songs SET status=$target, position=position - (SELECT MAX(position) FROM songs WHERE status=$id) + (SELECT MIN(position) FROM songs) - 1
+            WHERE status=$id
+            """, ("$target", targetId), ("$id", id));
         Execute(connection, "DELETE FROM statuses WHERE id=$id", ("$id", id));
     });
 

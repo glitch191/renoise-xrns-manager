@@ -81,6 +81,7 @@ public sealed class BoardTests : IDisposable
             await CheckGhostAsync(window);
             await CheckStatusesAsync(window, vm);
 
+            await CheckArrangementAsync(window, vm);
             await CheckTagsAsync(vm);
             await CheckSearchAndProgressAsync(window, vm);
 
@@ -189,6 +190,89 @@ public sealed class BoardTests : IDisposable
         Assert.Equal("Status: any", vm.StatusFilterLabel);
         Assert.Equal("Draft", vm.AllSongs.Single(s => s.Name == "Song 1").StatusLabel);
         await DropAsync(vm, ["Song 1"], Column(window, SongStatus.Release), new Point(80, 60));
+    }
+
+    private static async Task CheckArrangementAsync(MainWindow window, MainViewModel vm)
+    {
+        var column = Column(window, SongStatus.Release);
+        var list = Descendants(column).OfType<SongListBox>().Single();
+        var state = (StatusColumn)column.DataContext;
+        var layer = (System.Windows.Controls.Canvas)window.FindName("DragLayer");
+        string[] Names() => [.. state.Items.Select(s => s.Name)];
+        System.Windows.Controls.ListBoxItem Card(string name) => (System.Windows.Controls.ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(state.Items.Single(s => s.Name == name));
+        // A place inside the card, from its top (0) to its bottom (1).
+        Point On(string name, double part) { var card = Card(name); return card.TranslatePoint(new Point(30, card.ActualHeight * part), column); }
+        void Drag(string[] names, Point to) { vm.SetSelection([.. vm.AllSongs.Where(s => names.Contains(s.Name))]); Drop(column, to); }
+        async Task Shows(params string[] names) { await Until(() => Names().SequenceEqual(names)); list.UpdateLayout(); }
+        await Shows("Song 0", "Song 1", "Song 5");
+
+        // With another order a drop in the same column explains what to do.
+        Drag(["Song 5"], On("Song 0", 0.1));
+        Assert.Contains("manual order", vm.Message);
+        vm.Message = null;
+
+        vm.SetBoardLayout(SongOrder.NameDown, false);
+        await Shows("Song 5", "Song 1", "Song 0");
+        vm.SetColumnLayout(state.Status, new ColumnLayout(SongOrder.Manual, true));
+        Assert.Equal(SongOrder.NameDown, vm.Columns[0].Order);
+        Assert.False(vm.Columns[0].IsCompact);
+        var start = Names();
+        await Until(() => Card("Song 0").ActualHeight is > 20 and < 60);
+        TestContext.Current.TestOutputHelper?.WriteLine($"Compact card: {Card("Song 0").ActualHeight}");
+
+        Drag([start[2]], On(start[0], 0.2));
+        await Shows(start[2], start[0], start[1]);
+        Assert.Empty(layer.Children); // the line is gone
+        Drag([start[2]], On(start[0], 0.9));
+        await Shows(start[0], start[2], start[1]);
+        Drag([start[0], start[2]], new Point(80, 420)); // below the last card
+        await Shows(start[1], start[0], start[2]);
+        Drag([start[1]], On(start[1], 0.9)); // the same place is no change
+        await Task.Delay(100);
+
+        // Songs outside the view can be reached during a drag.
+        vm.SetColumnLayout(state.Status, new ColumnLayout(SongOrder.Manual));
+        window.Height = 500;
+        await Until(() => Card(start[1]).ActualHeight > 80 && list.ActualHeight < 200);
+        double Offset() => -Card(start[1]).TranslatePoint(new Point(), list).Y;
+        var offset = Offset();
+        for (var i = 0; i < 3; i++) { list.ScrollDuringDrag(new Point(30, list.ActualHeight - 5)); await Task.Delay(40); }
+        Assert.InRange(Offset() - offset, 10, 300);
+        for (var i = 0; i < 12; i++) { list.ScrollDuringDrag(new Point(30, 5)); await Task.Delay(40); }
+        Assert.Equal(offset, Offset(), 0.5);
+        window.Height = 900;
+        vm.SetColumnLayout(state.Status, new ColumnLayout(SongOrder.Manual, true));
+        await Until(() => Card(start[1]).ActualHeight < 60 && list.ActualHeight > 300);
+
+        // A hidden song keeps its place, and a song of another column arrives where it is dropped.
+        vm.SearchText = "Song";
+        vm.Filter = vm.Filter with { Search = start[0] };
+        await Shows(start[0]);
+        vm.ClearFilters();
+        await Shows(start[1], start[0], start[2]);
+        Drag(["Song 4"], On(start[0], 0.8));
+        await Shows(start[1], start[0], "Song 4", start[2]);
+
+        // Pinned songs stay on top, in every order.
+        await vm.PinAsync([vm.AllSongs.Single(s => s.Name == "Song 4")], true);
+        await Shows("Song 4", start[1], start[0], start[2]);
+        Drag([start[2]], On("Song 4", 0.1));
+        await Shows("Song 4", start[2], start[1], start[0]);
+        vm.SetColumnLayout(state.Status, new ColumnLayout());
+        await Shows("Song 4", "Song 5", "Song 1", "Song 0");
+        Assert.False(state.IsCompact);
+        vm.SetColumnLayout(state.Status, new ColumnLayout(SongOrder.Manual));
+        await Shows("Song 4", start[2], start[1], start[0]);
+
+        foreach (var expected in new[] { new[] { "Song 4", start[1], start[0], start[2] }, [start[1], start[0], "Song 4", start[2]], [start[1], start[0], start[2]], [start[0], start[2], start[1]], [start[2], start[0], start[1]], start })
+        {
+            await vm.UndoAsync();
+            await Shows(expected);
+        }
+        Assert.Equal(SongStatus.InProgress, vm.AllSongs.Single(s => s.Name == "Song 4").Status);
+        vm.SetColumnLayout(state.Status, new ColumnLayout());
+        vm.SetBoardLayout(SongOrder.NameUp, false);
+        await Shows("Song 0", "Song 1", "Song 5");
     }
 
     private static async Task CheckTagsAsync(MainViewModel vm)

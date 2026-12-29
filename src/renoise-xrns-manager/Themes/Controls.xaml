@@ -473,11 +473,14 @@
         <ControlTemplate TargetType="MenuItem">
           <Border x:Name="Root" Background="Transparent" MinHeight="32" Padding="14,0">
             <DockPanel>
+              <TextBlock x:Name="Check" Text="&#xE73E;" FontFamily="{StaticResource IconFont}" FontSize="12" Width="22" VerticalAlignment="Center" Visibility="Collapsed"/>
               <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding InputGestureText}" Foreground="{StaticResource MutedTextBrush}" Margin="28,0,0,0" VerticalAlignment="Center"/>
               <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
             </DockPanel>
           </Border>
           <ControlTemplate.Triggers>
+            <Trigger Property="IsCheckable" Value="True"><Setter TargetName="Check" Property="Visibility" Value="Hidden"/></Trigger>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="Check" Property="Visibility" Value="Visible"/></Trigger>
             <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Root" Property="Background" Value="{StaticResource PressedBrush}"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
           </ControlTemplate.Triggers>

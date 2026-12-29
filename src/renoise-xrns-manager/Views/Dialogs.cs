@@ -107,7 +107,7 @@ public static class HelpContent
         ("Space", "Play or pause the selected song"),
         ("T", "Add or remove tags"),
         ("Enter, double-click", "Open the song in Renoise"),
-        ("Ctrl + Z", "Undo the last status or tag change"),
+        ("Ctrl + Z", "Undo the last change of a status, an order, a pin or tags"),
         ("Ctrl + F", "Search"),
         ("Ctrl + Backspace", "Clear all filters"),
         ("Ctrl + 1, Ctrl + 2", "Board, list"),

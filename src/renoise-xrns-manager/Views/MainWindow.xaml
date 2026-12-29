@@ -25,6 +25,8 @@
         <DockPanel>
           <TextBlock DockPanel.Dock="Right" Text="&#xE768;" FontFamily="{StaticResource IconFont}" FontSize="13" Foreground="{StaticResource AccentBrush}" Margin="6,3,0,0"
                      ToolTip="Loaded in the player" Visibility="{Binding IsPlaying, Converter={StaticResource Visible}}"/>
+          <TextBlock DockPanel.Dock="Right" Text="&#xE718;" FontFamily="{StaticResource IconFont}" FontSize="12" Foreground="{StaticResource MutedTextBrush}" Margin="6,4,0,0"
+                     ToolTip="Pinned to the top of the column" Visibility="{Binding IsPinned, Converter={StaticResource Visible}}"/>
           <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
         </DockPanel>
         <TextBlock Style="{StaticResource Muted}" Text="{Binding BpmAndDate}" TextWrapping="Wrap"/>
@@ -37,6 +39,31 @@
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
         </ItemsControl>
       </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate x:Key="CompactSongCard" DataType="{x:Type v:SongItem}">
+      <StackPanel Margin="6,2,6,4">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Right" Text="&#xE768;" FontFamily="{StaticResource IconFont}" FontSize="13" Foreground="{StaticResource AccentBrush}" Margin="6,3,0,0"
+                     ToolTip="Loaded in the player" Visibility="{Binding IsPlaying, Converter={StaticResource Visible}}"/>
+          <TextBlock DockPanel.Dock="Right" Text="&#xE718;" FontFamily="{StaticResource IconFont}" FontSize="12" Foreground="{StaticResource MutedTextBrush}" Margin="6,4,0,0"
+                     ToolTip="Pinned to the top of the column" Visibility="{Binding IsPinned, Converter={StaticResource Visible}}"/>
+          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+        </DockPanel>
+        <DockPanel Background="Transparent" ToolTip="{Binding CompactDetails}">
+          <ItemsControl DockPanel.Dock="Right" ItemsSource="{Binding Tags}" Focusable="False" VerticalAlignment="Center">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate><Rectangle Width="8" Height="8" Fill="{Binding Brush}" Margin="4,1,0,0"/></DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock x:Name="Info" Style="{StaticResource Muted}" Text="{Binding CompactInfo}" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+      </StackPanel>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding HasWarning}" Value="True"><Setter TargetName="Info" Property="Foreground" Value="{StaticResource WarningBrush}"/></DataTrigger>
+        <DataTrigger Binding="{Binding NeedsMatch}" Value="True"><Setter TargetName="Info" Property="Foreground" Value="{StaticResource WarningBrush}"/></DataTrigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
 
     <Style x:Key="SongContainer" TargetType="ListBoxItem">
@@ -76,13 +103,17 @@
             </TextBlock>
           </Button>
           <DockPanel x:Name="Full">
-            <Button DockPanel.Dock="Top" Style="{StaticResource FlatButton}" HorizontalContentAlignment="Stretch" Click="OnToggleColumn" ToolTip="Collapse this column">
-              <DockPanel>
-                <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" Foreground="{StaticResource MutedTextBrush}"/>
-                <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-              </DockPanel>
-            </Button>
-            <v:SongListBox ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SongCard}" ItemContainerStyle="{StaticResource SongContainer}" Padding="5,2,1,2"
+            <DockPanel DockPanel.Dock="Top">
+              <Button x:Name="LayoutButton" DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Padding="0" Width="28" Content="&#xE712;" FontFamily="{StaticResource IconFont}" FontSize="13"
+                      Click="OnColumnLayout" ToolTip="{Binding LayoutLabel}" AutomationProperties.Name="{Binding Title, StringFormat='Order and cards of {0}'}"/>
+              <Button Style="{StaticResource FlatButton}" HorizontalContentAlignment="Stretch" Click="OnToggleColumn" ToolTip="Collapse this column">
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" Foreground="{StaticResource MutedTextBrush}"/>
+                  <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+              </Button>
+            </DockPanel>
+            <v:SongListBox x:Name="Songs" ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SongCard}" ItemContainerStyle="{StaticResource SongContainer}" Padding="5,2,1,2"
                            Loaded="OnSongListLoaded" AutomationProperties.Name="{Binding Title}"/>
           </DockPanel>
         </Grid>
@@ -92,6 +123,7 @@
           <Setter TargetName="Strip" Property="Visibility" Value="Visible"/>
           <Setter TargetName="Full" Property="Visibility" Value="Collapsed"/>
         </DataTrigger>
+        <DataTrigger Binding="{Binding IsCompact}" Value="True"><Setter TargetName="Songs" Property="ItemTemplate" Value="{StaticResource CompactSongCard}"/></DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
 
@@ -190,7 +222,7 @@
               <Style TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}"><Setter Property="Margin" Value="0,0,4,4"/></Style>
             </WrapPanel.Resources>
             <ToggleButton x:Name="FoldersToggle" Content="Folders" Checked="OnToggleFolders" Unchecked="OnToggleFolders" ToolTip="Show or hide the folder tree"/>
-            <Grid Width="210" Margin="0,0,4,4">
+            <Grid Width="180" Margin="0,0,4,4">
               <TextBox x:Name="SearchBox" Padding="6,4,32,4" Tag="Search names and notes" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=120}" ToolTip="Search names and notes (Ctrl + F)"/>
               <Button x:Name="ClearSearchButton" Width="32" Padding="0" HorizontalAlignment="Right" Content="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="13" Click="OnClearSearch" ToolTip="Clear the search" AutomationProperties.Name="Clear the search">
                 <Button.Style>
@@ -223,6 +255,8 @@
             <Button Content="Clear filters" Click="OnClearFilters" IsEnabled="{Binding Filter.IsActive}"/>
             <RadioButton Content="Board" GroupName="View" Margin="0,0,4,4" Style="{StaticResource {x:Type ToggleButton}}" IsChecked="{Binding IsListView, Converter={x:Static v:InverseConverter.Instance}}"/>
             <RadioButton Content="List" GroupName="View" Margin="0,0,4,4" Style="{StaticResource {x:Type ToggleButton}}" IsChecked="{Binding IsListView}"/>
+            <Button x:Name="BoardLayoutButton" Width="36" Padding="0" Content="&#xE8CB;" FontFamily="{StaticResource IconFont}" FontSize="14" Click="OnBoardLayout"
+                    ToolTip="Order and cards of the board" AutomationProperties.Name="Order and cards of the board" Visibility="{Binding ElementName=Board, Path=Visibility}"/>
             <ToggleButton Content="Group by tag" IsChecked="{Binding GroupByTag}" Visibility="{Binding IsListView, Converter={StaticResource Visible}}"/>
           </WrapPanel>
         </DockPanel>
