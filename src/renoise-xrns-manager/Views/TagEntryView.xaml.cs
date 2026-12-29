@@ -20,9 +20,19 @@ public partial class TagEntryView : UserControl
         _vm = vm;
         _close = close;
         _songIds = vm.Selected.Select(s => s.Id).ToList();
-        vm.AfterRefresh += Refresh;
-        Unloaded += (_, _) => vm.AfterRefresh -= Refresh;
+        vm.AfterRefresh += OnLibraryChanged;
+        Unloaded += (_, _) => vm.AfterRefresh -= OnLibraryChanged;
         Refresh();
+    }
+
+    /// <summary>The highlighted line stays the same, because Enter applies it.</summary>
+    private void OnLibraryChanged()
+    {
+        var before = Choices.SelectedItem as Choice;
+        Refresh();
+        if (before is null || Choices.Items.Cast<Choice>().FirstOrDefault(c => c.Tag?.Id == before.Tag?.Id) is not { } same) return;
+        Choices.SelectedItem = same;
+        Choices.ScrollIntoView(same);
     }
 
     public TextBox InputBox => Input;

@@ -49,6 +49,9 @@ public sealed class LibraryService : IDisposable
     private long _version;
     private int _pendingReads;
     private Task _loop = Task.CompletedTask;
+    private readonly Lock _updateGate = new();
+    private Task _lastUpdate = Task.CompletedTask;
+    private bool _disposed;
 
     public LibraryService(Database database) => Database = database;
 
@@ -69,13 +72,21 @@ public sealed class LibraryService : IDisposable
 
     public void RequestScan() => _requests.Writer.TryWrite(true);
 
-    /// <summary>Runs a database change in the background, then publishes the new state.</summary>
-    public Task<T> UpdateAsync<T>(Func<Database, T> change) => Task.Run(() =>
+    /// <summary>Runs a database change in the background, after the earlier ones, then publishes the new state.</summary>
+    public Task<T> UpdateAsync<T>(Func<Database, T> change)
     {
-        var result = change(Database);
-        Publish();
-        return result;
-    });
+        lock (_updateGate)
+        {
+            var update = _lastUpdate.ContinueWith(_ =>
+            {
+                var result = change(Database);
+                Publish();
+                return result;
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            _lastUpdate = update;
+            return update;
+        }
+    }
 
     public Task UpdateAsync(Action<Database> change) => UpdateAsync(db => { change(db); return true; });
 
@@ -196,7 +207,7 @@ public sealed class LibraryService : IDisposable
         {
             var scope = _scope;
             var scan = _scan;
-            var songs = scope is null || scan is null ? [] : Database.GetSongs()
+            var songs = scope is null || scan is not { RootExists: true } ? [] : Database.GetSongs()
                 .Where(s => scope.Contains(s.Path))
                 .Select(s => new SongEntry(s, s.IsMissing ? null : scan.Wavs.GetValueOrDefault(Path.ChangeExtension(s.Path, ".wav"))))
                 .ToList();
@@ -248,6 +259,11 @@ public sealed class LibraryService : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        Task last;
+        lock (_updateGate) last = _lastUpdate;
+        try { last.Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException e) { Log.Error("Storing the last change", e); }
         _stop.Cancel();
         try { _loop.Wait(TimeSpan.FromSeconds(5)); } catch (AggregateException) { }
         DisposeWatcher();

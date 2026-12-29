@@ -879,10 +879,10 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             // The question has to wait until this attempt to close is over.
-            if (!_dialogs.IsOpen) Dispatcher.BeginInvoke(ConfirmQuit); else _quitting = false;
+            if (!_dialogs.IsOpen) Dispatcher.BeginInvoke(ConfirmQuit); else { _quitting = false; BringToFront(); }
             return;
         }
-        Details.SaveNote(wait: true);
+        Details.SaveNote();
         SavePlacement();
         _vm.SaveSettings();
         if (keepRunning)

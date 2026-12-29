@@ -413,6 +413,21 @@ public sealed class Database
         return removed;
     }
 
+    /// <summary>Adds one tag to songs or removes it. Returns the tags that no song uses anymore, which are deleted.</summary>
+    public IReadOnlyList<Tag> ChangeSongTag(IEnumerable<long> songIds, long tagId, bool add)
+    {
+        IReadOnlyList<Tag> removed = [];
+        InTransaction(connection =>
+        {
+            foreach (var id in songIds)
+                Execute(connection, add
+                    ? "INSERT OR IGNORE INTO song_tags (song_id, tag_id) SELECT songs.id, tags.id FROM songs, tags WHERE songs.id=$song AND tags.id=$tag"
+                    : "DELETE FROM song_tags WHERE song_id=$song AND tag_id=$tag", ("$song", id), ("$tag", tagId));
+            removed = RemoveUnusedTags(connection);
+        });
+        return removed;
+    }
+
     /// <summary>Returns the same tags by song, with new ids where a tag of the same name was created in the meantime.</summary>
     private static Dictionary<long, IReadOnlyList<long>> RestoreTags(SqliteConnection connection, IReadOnlyDictionary<long, IReadOnlyList<long>> tagsBySong, IReadOnlyDictionary<long, Tag> removedEarlier)
     {
