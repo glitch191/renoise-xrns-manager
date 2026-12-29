@@ -62,10 +62,15 @@ public sealed class BoardTests : IDisposable
             var renoise = new RenoiseHost(settings);
             var vm = new MainViewModel(_library.Paths, settings, service, player, new RenderQueue(_library.Database, settings, renoise, Path.Combine(_library.Paths.DataDir, "bridge")), renoise);
             var window = new MainWindow(vm, _library.Paths) { ShowActivated = false, ShowInTaskbar = false };
-            window.SourceInitialized += (_, _) => (window.Left, window.Top, window.Width, window.Height) = (-9000, 0, 1900, 900);
+            window.SourceInitialized += (_, _) =>
+            {
+                HwndSource.FromHwnd(new WindowInteropHelper(window).Handle).AddHook(AllowLargerThanScreen);
+                (window.Left, window.Top, window.Width, window.Height) = (-9000, 0, 1900, 900);
+            };
             service.SetScope(_library.Music, []);
             service.Start();
             window.Show();
+            Assert.Equal((1900, 900), (window.ActualWidth, window.ActualHeight));
             await Until(() => vm.AllSongs.Count == 6 && Lists(window).Count >= 6 && Lists(window)[^1].Items.Count == 1);
 
             var release = Column(window, SongStatus.Release);
@@ -213,7 +218,7 @@ public sealed class BoardTests : IDisposable
         }
         await Until(() => bar.Shown > 0.399);
         CompositionTarget.Rendering -= OnFrame;
-        Assert.True(shown.Count > 30, $"Only {shown.Count} steps.");
+        if (SystemParameters.ClientAreaAnimation) Assert.True(shown.Count > 30, $"Only {shown.Count} steps.");
         Assert.Equal(shown.Order(), shown);
         bar.Value = 5; // the next song starts again without moving back slowly
         Assert.Equal(0.05, bar.Shown, 0.001);
@@ -244,7 +249,8 @@ public sealed class BoardTests : IDisposable
             Assert.InRange((ghost.Position - start).Length, 0, 1.5); // starts on the card
             pointer.Offset(500, 125); // 400 and 100 at 125%
             await Until(() => (ghost.Position - start).X > 20);
-            Assert.True((ghost.Position - start).X < 395, "The card must not jump to the pointer.");
+            // Without the "Animation effects" of Windows, as on build servers, it goes there at once.
+            if (SystemParameters.ClientAreaAnimation) Assert.True((ghost.Position - start).X < 395, "The card must not jump to the pointer.");
             await Until(() => (ghost.Position - start - new Vector(400, 100)).Length < 1.5);
         }
         Assert.Empty(layer.Children);
@@ -281,6 +287,18 @@ public sealed class BoardTests : IDisposable
         Assert.Equal(move, Call("DragEnter", data, 1, point, move));
         Assert.Equal(move, Call("DragOver", 1, point, move));
         Assert.Equal(move, Call("Drop", data, 0, point, move));
+    }
+
+    /// <summary>Windows limits a window to the size of the screen, which is small on build servers. The columns need more room.</summary>
+    private static nint AllowLargerThanScreen(nint window, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        const int getMinMaxInfo = 0x24, maxTrackSize = 32; // offset of ptMaxTrackSize in MINMAXINFO
+        if (message == getMinMaxInfo)
+        {
+            Marshal.WriteInt32(lParam, maxTrackSize, 8000);
+            Marshal.WriteInt32(lParam, maxTrackSize + 4, 8000);
+        }
+        return 0;
     }
 
     private static FrameworkElement Column(DependencyObject window, int status) =>
