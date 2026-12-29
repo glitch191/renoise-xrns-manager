@@ -23,6 +23,7 @@ public sealed class BoardTests : IDisposable
     public async Task Songs_can_be_dropped_anywhere_on_another_column()
     {
         for (var i = 0; i < 6; i++) _library.AddSong($"Song {i}.xrns");
+        AudioTests.WriteTone(_library.File("Song 5.wav"), new NAudio.Wave.WaveFormat(44100, 16, 2), 30);
         _library.Sync();
         var releaseId = _library.Song("Song 5.xrns").Id;
         _library.Database.SetStatus(new Dictionary<long, SongStatus> { [releaseId] = SongStatus.Release });
@@ -57,7 +58,7 @@ public sealed class BoardTests : IDisposable
             app.Resources["UiScale"] = new ScaleTransform(1.25, 1.25);
             var settings = new Settings { MusicFolder = _library.Music, ExcludedFolders = [], CollapsedColumns = [(int)SongStatus.InProgress] };
             using var service = new LibraryService(_library.Database);
-            using var player = new AudioPlayer();
+            using var player = new AudioPlayer { Volume = 0 };
             var renoise = new RenoiseHost(settings);
             var vm = new MainViewModel(_library.Paths, settings, service, player, new RenderQueue(_library.Database, settings, renoise, Path.Combine(_library.Paths.DataDir, "bridge")), renoise);
             var window = new MainWindow(vm, _library.Paths) { ShowActivated = false, ShowInTaskbar = false };
@@ -72,11 +73,56 @@ public sealed class BoardTests : IDisposable
             await DropAsync(vm, ["Song 2"], Column(window, SongStatus.Potential), new Point(80, 400));
             await DropAsync(vm, ["Song 3"], Column(window, SongStatus.Draft), new Point(60, 14));
             await DropAsync(vm, ["Song 4"], Column(window, SongStatus.InProgress), new Point(20, 300));
+            await CheckGhostAsync(window);
+
+            // Choosing another song ends the one that is playing.
+            var song = vm.AllSongs.Single(s => s.Name == "Song 5");
+            vm.SetSelection([song]);
+            var waveform = (WaveformView)window.FindName("WaveformArea");
+            var slider = (FrameworkElement)window.FindName("PositionSlider");
+            await Until(() => waveform.HasWaveform);
+            Assert.Equal(slider.ActualWidth, waveform.ActualWidth, 0.5);
+            Assert.Equal(slider.TranslatePoint(new Point(), window).X, waveform.TranslatePoint(new Point(), window).X, 0.5);
+            vm.Play(song);
+            Assert.Equal(song, vm.Playing);
+            vm.SetSelection([vm.AllSongs.Single(s => s.Name == "Song 0")]);
+            await Until(() => vm.Playing is null && !waveform.HasWaveform); // Song 0 has no WAV
             window.Close();
             finished.TrySetResult();
         }
         catch (Exception e) { finished.TrySetException(e); }
         finally { Dispatcher.CurrentDispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
+    }
+
+    [Fact]
+    public void Card_follows_the_pointer_the_same_way_at_every_frame_rate()
+    {
+        static Point After(double seconds, int rate)
+        {
+            var spring = new Spring(new Point(0, 0));
+            for (var i = 0; i < seconds * rate; i++) spring.Advance(new Point(500, 100), 1.0 / rate);
+            return spring.Position;
+        }
+        Assert.InRange(After(0.05, 60).X, 50, 400); // late at first
+        Assert.InRange(After(0.6, 60).X, 499, 501); // then exactly at the pointer
+        foreach (var time in new[] { 0.05, 0.1, 0.2 }) Assert.InRange(After(time, 360).X - After(time, 60).X, -5, 5);
+    }
+
+    private static async Task CheckGhostAsync(MainWindow window)
+    {
+        var card = Descendants(Lists(window)[^1]).OfType<System.Windows.Controls.ListBoxItem>().First();
+        var pointer = card.PointToScreen(new Point(20, 10));
+        var layer = (System.Windows.Controls.Canvas)window.FindName("DragLayer");
+        var start = card.TranslatePoint(new Point(), layer);
+        using (var ghost = new DragGhost(layer, card, new Point(20, 10), 2, () => pointer))
+        {
+            Assert.InRange((ghost.Position - start).Length, 0, 1.5); // starts on the card
+            pointer.Offset(500, 125); // 400 and 100 at 125%
+            await Until(() => (ghost.Position - start).X > 20);
+            Assert.True((ghost.Position - start).X < 395, "The card must not jump to the pointer.");
+            await Until(() => (ghost.Position - start - new Vector(400, 100)).Length < 1.5);
+        }
+        Assert.Empty(layer.Children);
     }
 
     private static async Task DropAsync(MainViewModel vm, string[] names, FrameworkElement target, Point position)

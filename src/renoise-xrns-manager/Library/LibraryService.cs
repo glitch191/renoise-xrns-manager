@@ -78,8 +78,6 @@ public sealed class LibraryService : IDisposable
 
     public Task UpdateAsync(Action<Database> change) => UpdateAsync(db => { change(db); return true; });
 
-    public Task RefreshAsync() => Task.Run(Publish);
-
     private async Task LoopAsync()
     {
         var token = _stop.Token;

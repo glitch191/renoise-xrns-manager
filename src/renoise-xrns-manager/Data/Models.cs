@@ -13,16 +13,6 @@ public static class SongStatusInfo
         SongStatus.InProgress => "In progress",
         _ => status.ToString(),
     };
-
-    /// <summary>Name used on the command line and in the Explorer menu keys.</summary>
-    public static string Key(this SongStatus status) => status.Label().ToLowerInvariant().Replace(' ', '-');
-
-    public static SongStatus? FromKey(string key)
-    {
-        foreach (var status in All)
-            if (string.Equals(status.Key(), key, StringComparison.OrdinalIgnoreCase)) return status;
-        return null;
-    }
 }
 
 /// <summary>One row of the songs table.</summary>

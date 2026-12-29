@@ -54,7 +54,7 @@ public partial class App : Application
         _window = new MainWindow(vm, _paths);
         MainWindow = _window;
         _window.QuitRequested += Quit;
-        _instance.Listen(() => Dispatcher.BeginInvoke(_window.BringToFront), () => _ = _library.RefreshAsync());
+        _instance.Listen(() => Dispatcher.BeginInvoke(_window.BringToFront));
         UpdateTray();
         _window.CloseBehaviorChanged += UpdateTray;
         _window.Show();
@@ -65,6 +65,8 @@ public partial class App : Application
         {
             try { _library.Database.BackupIfDue(_paths.BackupDir, DateTime.Today); }
             catch (Exception ex) { Log.Error("Backing up the library", ex); }
+            try { FormerExplorerMenu.Remove(Microsoft.Win32.Registry.CurrentUser); }
+            catch (Exception ex) { Log.Error("Removing the former Explorer menu", ex); }
         });
     }
 

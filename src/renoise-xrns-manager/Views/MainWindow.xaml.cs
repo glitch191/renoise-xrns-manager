@@ -54,6 +54,7 @@ public partial class MainWindow : Window
         _messageTimer.Tick += (_, _) => vm.Message = null;
         _positionTimer.Tick += (_, _) => UpdatePosition();
         PositionSlider.ValueChanged += OnPositionChanged;
+        vm.SelectionUpdated += UpdateWaveform;
         PositionSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _draggingSlider = true));
         PositionSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => { _draggingSlider = false; Seek(); }));
         MainArea.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnAnyClick));
@@ -114,11 +115,7 @@ public partial class MainWindow : Window
         _lists.Add(list);
         list.SelectionChanged += (_, args) => OnListSelectionChanged(list, args);
         list.OpenRequested += OpenSelected;
-        list.DragRequested += () =>
-        {
-            if (!_vm.IsListView && _vm.Selected.Count > 0)
-                DragDrop.DoDragDrop(list, new DataObject(DragFormat, true), DragDropEffects.Move);
-        };
+        list.DragRequested += DragSelected;
     }
 
     private void OnListSelectionChanged(SongListBox list, SelectionChangedEventArgs e)
@@ -274,8 +271,6 @@ public partial class MainWindow : Window
         Add("Edit tags", "T", EditTags);
         var generate = Add("Generate WAV", "", () => _ = GenerateAsync(_vm.Selected, WavState.None));
         var replace = Add("Replace outdated WAV", "", () => _ = GenerateAsync(_vm.Selected, WavState.Outdated));
-        menu.Items.Add(new Separator());
-        foreach (var status in SongStatusInfo.All) Add("Status: " + status.Label(), ((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture), () => ChangeStatus(status));
         menu.Opened += (_, _) =>
         {
             play.IsEnabled = _vm.Current is { WavState: not WavState.None };
@@ -552,6 +547,14 @@ public partial class MainWindow : Window
 
     // Drag and drop
 
+    /// <summary>Returns when the songs are dropped or the drag is canceled.</summary>
+    internal void DragSelected(ListBoxItem card, Point grab)
+    {
+        if (_vm.IsListView || _vm.Selected.Count == 0) return;
+        using var ghost = new DragGhost(DragLayer, card, grab, _vm.Selected.Count);
+        DragDrop.DoDragDrop(card, new DataObject(DragFormat, true), DragDropEffects.Move);
+    }
+
     private void OnColumnDragOver(object sender, DragEventArgs e)
     {
         var accepted = e.Data.GetDataPresent(DragFormat);
@@ -701,6 +704,14 @@ public partial class MainWindow : Window
         // The timer only reads the audio clock, and only while something plays.
         _positionTimer.IsEnabled = state == PlayerState.Playing;
         UpdatePosition();
+        UpdateWaveform();
+    }
+
+    /// <summary>Shows the loaded song, or the selected one while nothing is loaded.</summary>
+    private void UpdateWaveform()
+    {
+        var wav = (_vm.Playing ?? _vm.Current)?.Entry.Wav;
+        WaveformArea.Show(wav?.Path, wav?.ModifiedUtc ?? default);
     }
 
     private void UpdatePosition()
@@ -710,6 +721,7 @@ public partial class MainWindow : Window
         _updatingSlider = true;
         PositionSlider.Value = position.TotalSeconds;
         _updatingSlider = false;
+        WaveformArea.SetProgress(PositionSlider.Value / PositionSlider.Maximum);
         SetPositionText(position);
     }
 
@@ -722,6 +734,7 @@ public partial class MainWindow : Window
     private void OnPositionChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_updatingSlider) return;
+        WaveformArea.SetProgress(e.NewValue / PositionSlider.Maximum);
         if (_draggingSlider) SetPositionText(TimeSpan.FromSeconds(e.NewValue));
         else Seek();
     }

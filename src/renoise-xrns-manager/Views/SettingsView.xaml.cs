@@ -12,7 +12,6 @@ public partial class SettingsView : UserControl
     private readonly MainWindow _window;
     private readonly MainViewModel _vm;
     private readonly AppPaths _paths;
-    private readonly ExplorerMenu _menu = ExplorerMenu.ForCurrentUser();
     private readonly StartupEntry _startup = StartupEntry.ForCurrentUser();
     private static string Executable => Environment.ProcessPath!;
 
@@ -48,16 +47,6 @@ public partial class SettingsView : UserControl
         };
         ToolButton.Content = tool == ToolState.OtherVersion ? "Update Renoise tool" : "Install Renoise tool";
         ToolButton.IsEnabled = tool is ToolState.OtherVersion or ToolState.NotInstalled;
-        var state = _menu.GetState(Executable);
-        MenuText.Text = state switch
-        {
-            ExplorerMenuState.Installed => "Installed. Right-click .xrns files, then \"Show more options\" on Windows 11.",
-            ExplorerMenuState.NeedsRepair => "The menu points to another place, probably because the application was moved. Repair it to use this copy.",
-            _ => "Not installed. It adds a \"Renoise status\" sub menu to .xrns files, for your Windows account only.",
-        };
-        InstallMenuButton.Content = state == ExplorerMenuState.NeedsRepair ? "Repair Explorer menu" : "Install Explorer menu";
-        InstallMenuButton.IsEnabled = state != ExplorerMenuState.Installed;
-        RemoveMenuButton.IsEnabled = state != ExplorerMenuState.NotInstalled;
     }
 
     /// <summary>Version of the published release, set by the build.</summary>
@@ -145,8 +134,6 @@ public partial class SettingsView : UserControl
     }
 
     private void OnStartup(object sender, RoutedEventArgs e) => TryChange(() => _startup.Set(StartupBox.IsChecked == true, Executable));
-    private void OnInstallMenu(object sender, RoutedEventArgs e) => TryChange(() => _menu.Install(Executable));
-    private void OnRemoveMenu(object sender, RoutedEventArgs e) => TryChange(_menu.Uninstall);
 
     private void TryChange(Action change)
     {

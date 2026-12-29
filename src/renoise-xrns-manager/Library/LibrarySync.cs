@@ -7,7 +7,7 @@ public static class LibrarySync
 {
     public static (ScanResult Scan, ReconcileResult Changes) Run(Database database, LibraryScope scope, Func<Song, bool> confirmMissing)
     {
-        // The application and commands started from the Explorer menu must not interpret the same rename twice.
+        // Two passes at the same time must not interpret the same rename twice.
         using var mutex = new Mutex(false, @"Local\" + LockName(database.FilePath));
         try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
         try

@@ -64,7 +64,9 @@ public sealed class MainViewModel : Observable
         Raise(nameof(Selected));
         Raise(nameof(Current));
         SelectionUpdated?.Invoke();
-        if (Settings.AutoPlay && Current is { WavState: not WavState.None } song && song != _playing) Play(song);
+        if (Current is not { } song || song.Id == _playing?.Id) return;
+        if (Settings.AutoPlay && song.WavState != WavState.None) Play(song);
+        else if (_playing is not null) _ = Player.StopAsync(); // choosing another song ends the current one
     }
 
     public SongItem? Find(long id) => _songs.GetValueOrDefault(id);

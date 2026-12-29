@@ -52,6 +52,27 @@ public sealed class AudioTests : IDisposable
     }
 
     [Fact]
+    public void Waveform_shows_where_the_sound_is()
+    {
+        var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".wav");
+        try
+        {
+            using (var writer = new WaveFileWriter(file, new WaveFormat(44100, 16, 2)))
+                for (var i = 0; i < 44100; i++)
+                {
+                    writer.WriteSample(0); // silent left channel, sound in the second half of the right one
+                    writer.WriteSample(i < 22050 ? 0 : i % 2 == 0 ? 0.5f : -0.25f);
+                }
+            var waveform = Waveform.Read(file, TestContext.Current.CancellationToken)!;
+            Assert.Equal(Waveform.Parts, waveform.High.Length);
+            Assert.All(waveform.High[..1990], v => Assert.Equal(0, v));
+            Assert.All(waveform.High[2010..], v => Assert.Equal(0.5, v, 0.001));
+            Assert.All(waveform.Low[2010..], v => Assert.Equal(-0.25, v, 0.001));
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
     public void File_being_read_can_be_replaced_and_deleted()
     {
         var path = _library.File("tone.wav");

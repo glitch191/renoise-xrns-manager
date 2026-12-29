@@ -169,12 +169,6 @@ public sealed class Database
         return songs;
     }
 
-    public Song? FindByPath(string path)
-    {
-        var key = PathKey(path);
-        return GetSongs().FirstOrDefault(s => PathKey(s.Path) == key);
-    }
-
     /// <summary>Applies the result of a scan in one transaction. User data (status, tags, note) is never touched here.</summary>
     public void ApplyScan(IReadOnlyCollection<Song> updated, IReadOnlyCollection<Song> added, IReadOnlyDictionary<string, IReadOnlyList<long>> candidatesByPath)
     {
@@ -231,14 +225,6 @@ public sealed class Database
         foreach (var (id, status) in statuses)
             Execute(connection, "UPDATE songs SET status=$status WHERE id=$id", ("$status", (int)status), ("$id", id));
     });
-
-    public bool SetStatusByPath(string path, SongStatus status)
-    {
-        var changed = 0;
-        InTransaction(connection => changed = Execute(connection,
-            "UPDATE songs SET status=$status WHERE path_key=$key", ("$status", (int)status), ("$key", PathKey(path))));
-        return changed > 0;
-    }
 
     public void SetNote(long id, string note) => InTransaction(connection =>
         Execute(connection, "UPDATE songs SET note=$note WHERE id=$id", ("$note", note), ("$id", id)));

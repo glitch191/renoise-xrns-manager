@@ -13,6 +13,7 @@ public sealed class SongListBox : ListBox
 {
     private Point _dragStart;
     private bool _dragPossible;
+    private ListBoxItem? _pressed;
     private ListBoxItem? _pressedSelected;
 
     public SongListBox()
@@ -29,7 +30,8 @@ public sealed class SongListBox : ListBox
     }
 
     public event Action? OpenRequested;
-    public event Action? DragRequested;
+    /// <summary>Gives the pressed card and the pressed point on it.</summary>
+    public event Action<ListBoxItem, Point>? DragRequested;
 
     public static SongItem? SongOf(object? item) => item as SongItem ?? (item as ListRow)?.Song;
 
@@ -61,6 +63,7 @@ public sealed class SongListBox : ListBox
             return;
         }
         _dragPossible = true;
+        _pressed = container;
         _dragStart = e.GetPosition(this);
         if (container.IsSelected && SelectedItems.Count > 1 && Keyboard.Modifiers == ModifierKeys.None)
         {
@@ -82,7 +85,7 @@ public sealed class SongListBox : ListBox
         _dragPossible = false;
         _pressedSelected = null;
         ReleaseMouseCapture();
-        DragRequested?.Invoke();
+        if (_pressed is { IsVisible: true } card) DragRequested?.Invoke(card, TranslatePoint(_dragStart, card));
         e.Handled = true;
     }
 

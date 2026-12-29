@@ -49,13 +49,6 @@
       <TextBox x:Name="TimeoutBox" Grid.Row="4" Grid.Column="1" Margin="0,2" LostKeyboardFocus="OnDelaysLostFocus" AutomationProperties.Name="Warn when Renoise is silent, in seconds" ToolTip="10 to 3600. Large songs keep Renoise busy while they load"/>
     </Grid>
 
-    <TextBlock Text="Explorer menu" Style="{StaticResource SectionLabel}"/>
-    <TextBlock x:Name="MenuText" TextWrapping="Wrap" Style="{StaticResource Paragraph}"/>
-    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-      <Button x:Name="InstallMenuButton" Content="Install Explorer menu" Margin="0,0,8,0" Click="OnInstallMenu"/>
-      <Button x:Name="RemoveMenuButton" Content="Remove Explorer menu" Click="OnRemoveMenu"/>
-    </StackPanel>
-
     <TextBlock Text="Diagnostics" Style="{StaticResource SectionLabel}"/>
     <CheckBox x:Name="DiagnosticsBox" Content="Show screen frequency and frame times (Ctrl + Shift + D)" Click="OnDiagnostics"/>
     <TextBlock x:Name="VersionText" Style="{StaticResource Muted}" Margin="0,16,0,0" TextWrapping="Wrap"/>
