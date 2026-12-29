@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using RenoiseXrnsManager.Audio;
 using RenoiseXrnsManager.Data;
 using RenoiseXrnsManager.Library;
 
@@ -15,6 +16,7 @@ public partial class DetailsView : UserControl
     private SongItem? _noteSong;
     private bool _noteDirty, _updating;
     private int _noteSaves;
+    private DiskFile? _formatFile;
 
     public DetailsView()
     {
@@ -56,6 +58,7 @@ public partial class DetailsView : UserControl
             SizeText.Text = song.Size;
             BpmText.Text = song.Bpm;
             WavText.Text = song.WavLabel;
+            ShowFormat(song.Entry.Wav);
             if (song.NeedsMatch) ShowMatches(song);
         }
         ShowGeneration(songs);
@@ -63,6 +66,22 @@ public partial class DetailsView : UserControl
         StatusBox.SelectedItem = songs.All(s => s.Status == songs[0].Status) ? _vm.Statuses.FirstOrDefault(s => s.Id == songs[0].Status) : null;
         ShowTags(songs);
         _updating = false;
+    }
+
+    /// <summary>Reads the format again only when another file, or another version of it, is shown.</summary>
+    private async void ShowFormat(DiskFile? wav)
+    {
+        DepthLabel.Visibility = DepthText.Visibility = RateLabel.Visibility = RateText.Visibility = Show(wav is not null);
+        if (wav == _formatFile) return;
+        _formatFile = wav;
+        DepthText.Text = RateText.Text = "";
+        if (wav is null) return;
+        WavFormat? format = null;
+        try { format = await Task.Run(() => WavFormat.Read(wav.Path)); }
+        catch { } // damaged, or being written: read again after its next change
+        if (_formatFile != wav) return;
+        DepthText.Text = format is { BitDepth: > 0 } ? $"{format.BitDepth} bit{(format.IsFloat ? " float" : "")}" : "n/a";
+        RateText.Text = format is null ? "n/a" : $"{format.SampleRate} Hz";
     }
 
     private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;

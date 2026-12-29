@@ -15,12 +15,11 @@ public sealed class WavSampleSource : ISampleProvider, IDisposable
 
     public WavSampleSource(string path)
     {
-        // Renoise and other programs can replace or delete the file at any time.
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
+        var stream = WavFormat.OpenShared(path);
         try
         {
             _reader = new WaveFileReader(stream);
-            var format = _reader.WaveFormat is WaveFormatExtensible extensible ? extensible.ToStandardWaveFormat() : _reader.WaveFormat;
+            var format = WavFormat.Plain(_reader.WaveFormat);
             _isFloat = format.Encoding == WaveFormatEncoding.IeeeFloat;
             _bytesPerSample = format.BitsPerSample / 8;
             var supported = _isFloat ? _bytesPerSample is 4 or 8 : format.Encoding == WaveFormatEncoding.Pcm && _bytesPerSample is >= 1 and <= 4;

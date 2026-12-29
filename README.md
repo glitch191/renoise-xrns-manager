@@ -13,7 +13,7 @@ A Windows application that sorts [Renoise](https://www.renoise.com) songs. It li
 - Sorts each column by name, date, BPM or size, or in the order you give it by dragging. Songs can be pinned to the top, and compact cards show more songs at once.
 - Moves songs from one status to another with drag and drop or with one key. You can rename, recolor, move, add and delete statuses.
 - Filters by folder, status, tag, WAV state, name and note.
-- Plays the WAV with the same name as the song, with a waveform, seeking and looping.
+- Plays the WAV with the same name as the song, with a waveform, seeking and looping, and shows its bit depth and sample rate.
 - Renders WAVs through Renoise, one after the other, from a queue that you start.
 
 Songs are never modified, moved, renamed or deleted. The only files the application writes in the music folders are the WAVs you ask for. It does not connect to the Internet.
@@ -49,6 +49,8 @@ To remove the application, turn off **Start with Windows** in Settings, then del
 3. Press `T` to tag the selected songs. A tag disappears when no song uses it any more.
 
 The button with two arrows, next to **List**, sets the order and the cards of the whole board. The **...** button of a column does the same for that column only. With the order **Manual**, drag songs up or down in their column; songs that arrive in another way are placed at the top. To keep a song above the others in any order, right-click it and choose **Pin to the top of the column**.
+
+To hear songs without pressing `Space`, turn on **Play the WAV as soon as a song is selected** at the bottom right of the window.
 
 The **Statuses** button opens the status editor. There can be up to ten statuses. The one that receives new songs can be renamed, but not deleted.
 
