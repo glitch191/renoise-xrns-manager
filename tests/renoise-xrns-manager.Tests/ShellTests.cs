@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using RenoiseXrnsManager.Data;
 using RenoiseXrnsManager.Shell;
 
 namespace RenoiseXrnsManager.Tests;
@@ -70,14 +71,52 @@ public sealed class ShellTests : IDisposable
         Assert.False(AppInstance.IsRunning(key, "1.0.0"));
     }
 
+    private string? Run => _root.OpenSubKey("Run")?.GetValue(AppPaths.AppName) as string;
+
     [Fact]
-    public void Startup_entry_is_off_until_enabled()
+    public void Start_with_windows_is_turned_on_once_and_follows_the_executable()
     {
-        var entry = new StartupEntry(_root, "Run");
-        Assert.False(entry.IsEnabled);
-        entry.Set(true, "x.exe");
-        Assert.True(entry.IsEnabled);
-        entry.Set(false, "x.exe");
-        Assert.False(entry.IsEnabled);
+        var paths = new AppPaths();
+        var settings = new Settings();
+        Assert.True(new StartupEntry(_root, paths, @"C:\a b\v1.exe", "Run").Prepare(settings));
+        Assert.Equal("\"C:\\a b\\v1.exe\"", Run);
+
+        var updated = new StartupEntry(_root, paths, @"C:\a b\v2.exe", "Run");
+        Assert.True(updated.IsEnabled);
+        Assert.False(updated.Prepare(settings));
+        Assert.Equal("\"C:\\a b\\v2.exe\"", Run);
+
+        // The user turned it off, here or in another program.
+        updated.Set(false);
+        Assert.False(updated.IsEnabled);
+        Assert.False(updated.Prepare(settings));
+        Assert.Null(Run);
+    }
+
+    [Fact]
+    public void Start_with_windows_opens_the_chosen_data_folder()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "renoise-xrns-manager tests " + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var entry = new StartupEntry(_root, new AppPaths(folder), @"C:\v1.exe", "Run");
+            Assert.False(entry.Prepare(new Settings())); // only the user turns it on for another folder
+            Assert.Null(Run);
+            entry.Set(true);
+            Assert.Equal($"\"C:\\v1.exe\" --data-dir \"{folder}\"", Run);
+            Assert.True(entry.IsEnabled);
+
+            // The normal data folder does not take the entry over.
+            var normal = new StartupEntry(_root, new AppPaths(), @"C:\v1.exe", "Run");
+            Assert.False(normal.IsEnabled);
+            Assert.False(normal.Prepare(new Settings()));
+            Assert.True(entry.IsEnabled);
+
+            var ending = new StartupEntry(_root, new AppPaths(folder + "\\"), @"C:\v1.exe", "Run");
+            ending.Set(true);
+            Assert.EndsWith("\\\\\"", Run);
+            Assert.True(ending.IsEnabled);
+        }
+        finally { Directory.Delete(folder); }
     }
 }

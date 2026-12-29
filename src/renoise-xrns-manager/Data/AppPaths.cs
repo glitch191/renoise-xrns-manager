@@ -15,6 +15,7 @@ public sealed class AppPaths
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
 
     public string DataDir { get; }
+    public bool IsDefault => string.Equals(DataDir.TrimEnd('\\'), DefaultDataDir, StringComparison.OrdinalIgnoreCase);
     public string DatabaseFile => Path.Combine(DataDir, "library.db");
     public string SettingsFile => Path.Combine(DataDir, "settings.json");
     public string BackupDir => Path.Combine(DataDir, "backups");

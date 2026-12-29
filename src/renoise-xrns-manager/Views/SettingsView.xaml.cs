@@ -12,13 +12,13 @@ public partial class SettingsView : UserControl
     private readonly MainWindow _window;
     private readonly MainViewModel _vm;
     private readonly AppPaths _paths;
-    private readonly StartupEntry _startup = StartupEntry.ForCurrentUser();
-    private static string Executable => Environment.ProcessPath!;
+    private readonly StartupEntry _startup;
 
     public SettingsView(MainWindow window, MainViewModel vm, AppPaths paths)
     {
         InitializeComponent();
         (_window, _vm, _paths) = (window, vm, paths);
+        _startup = StartupEntry.ForCurrentUser(paths);
         ExclusionsBox.Text = string.Join(Environment.NewLine, vm.Settings.ExcludedFolders);
         Unloaded += (_, _) => { SaveExclusions(); SaveDelays(); };
         ShowRenderChoices();
@@ -133,7 +133,12 @@ public partial class SettingsView : UserControl
         _vm.SaveSettings();
     }
 
-    private void OnStartup(object sender, RoutedEventArgs e) => TryChange(() => _startup.Set(StartupBox.IsChecked == true, Executable));
+    private void OnStartup(object sender, RoutedEventArgs e) => TryChange(() =>
+    {
+        _startup.Set(StartupBox.IsChecked == true);
+        _vm.Settings.StartWithWindows = StartupBox.IsChecked;
+        _vm.SaveSettings();
+    });
 
     private void TryChange(Action change)
     {

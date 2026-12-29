@@ -61,7 +61,7 @@ The **Statuses** button opens the status editor. There can be up to ten statuses
 | Excluded sub folders | `User Library` | Names, or paths relative to the music folder, one per line |
 | Zoom | 125% | From 100% to 200% |
 | When the window is closed | Quit | Quit, or keep running in the notification area |
-| Start with Windows | off | Starts the application when you sign in |
+| Start with Windows | on | Opens the application when you sign in. Off by default with `--data-dir` |
 | Renoise | program that opens `.xrns` files | The `Renoise.exe` that renders |
 | Sample rate, bit depth, interpolation | 44100 Hz, 24 bits, precise | Format of the rendered WAVs |
 | Wait for plugins | 5 seconds | Time between opening a song and rendering it |
