@@ -25,12 +25,14 @@ public partial class MainWindow : Window
     private readonly MainViewModel _vm;
     private readonly AppPaths _paths;
     private readonly DialogHost _dialogs;
-    private readonly DispatcherTimer _positionTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private readonly DispatcherTimer _messageTimer = new() { Interval = TimeSpan.FromSeconds(12) };
     private readonly List<SongListBox> _lists = [];
     private bool _syncingSelection, _updatingSlider, _draggingSlider, _quitting, _adapting, _queueShown;
     private bool _narrowFolders, _narrowDetails; // choices in a narrow window are not remembered
     private int _expandCounter;
+    private PlaybackClock _playbackClock;
+    private bool _followingPlayback;
+    private int _seeks;
     private List<object> _keptSelection = [];
     private object? _keptFocus;
 
@@ -52,7 +54,8 @@ public partial class MainWindow : Window
         VolumeSlider.Value = vm.Settings.Volume;
         AutoPlayBox.IsChecked = vm.Settings.AutoPlay;
         _messageTimer.Tick += (_, _) => vm.Message = null;
-        _positionTimer.Tick += (_, _) => UpdatePosition();
+        IsVisibleChanged += (_, _) => FollowPlayback();
+        StateChanged += (_, _) => FollowPlayback();
         PositionSlider.ValueChanged += OnPositionChanged;
         vm.SelectionUpdated += UpdateWaveform;
         WaveformArea.Pointing += OnWaveformPointing;
@@ -703,9 +706,8 @@ public partial class MainWindow : Window
         PositionSlider.Maximum = Math.Max(_vm.Player.Duration.TotalSeconds, 0.1);
         _updatingSlider = false;
         DurationText.Text = Format(_vm.Player.Duration);
-        // The timer only reads the audio clock, and only while something plays.
-        _positionTimer.IsEnabled = state == PlayerState.Playing;
-        UpdatePosition();
+        UpdatePosition(_vm.Player.Position);
+        FollowPlayback();
         UpdateWaveform();
     }
 
@@ -716,27 +718,35 @@ public partial class MainWindow : Window
         WaveformArea.Show(wav?.Path, wav?.ModifiedUtc ?? default);
     }
 
-    private void UpdatePosition()
+    /// <summary>
+    /// Moves the position on every frame of the screen, whatever its frequency. Nothing runs while no song plays or
+    /// the window cannot be seen.
+    /// </summary>
+    private void FollowPlayback()
+    {
+        var follow = _vm.PlayerState == PlayerState.Playing && IsVisible && WindowState != WindowState.Minimized;
+        if (follow == _followingPlayback) return;
+        _followingPlayback = follow;
+        _playbackClock = new PlaybackClock();
+        if (follow) CompositionTarget.Rendering += OnPlaybackFrame;
+        else CompositionTarget.Rendering -= OnPlaybackFrame;
+    }
+
+    private void OnPlaybackFrame(object? sender, EventArgs e)
+    {
+        if (_seeks > 0) return; // the player is still at the previous place
+        var position = _playbackClock.Advance(_vm.Player.Position, ((RenderingEventArgs)e).RenderingTime);
+        UpdatePosition(position < _vm.Player.Duration ? position : _vm.Player.Duration);
+    }
+
+    private void UpdatePosition(TimeSpan position)
     {
         if (_draggingSlider) return;
-        var position = _vm.Player.Position;
         _updatingSlider = true;
-        PositionSlider.Value = WholePixels(position.TotalSeconds);
+        PositionSlider.Value = position.TotalSeconds;
         _updatingSlider = false;
         WaveformArea.SetProgress(PositionSlider.Value / PositionSlider.Maximum);
         SetPositionText(position);
-    }
-
-    /// <summary>
-    /// Rounds a position so the handle moves by whole screen pixels. Between two pixels its edges are rounded
-    /// separately, and it seems to change its width.
-    /// </summary>
-    private double WholePixels(double seconds)
-    {
-        const double handle = 12;
-        var zoom = ((ScaleTransform)FindResource("UiScale")).ScaleX * VisualTreeHelper.GetDpi(this).DpiScaleX;
-        var pixels = (PositionSlider.ActualWidth - handle) * zoom;
-        return pixels < 1 ? seconds : Math.Round(seconds / PositionSlider.Maximum * pixels) / pixels * PositionSlider.Maximum;
     }
 
     internal void OnWaveformPointing(double progress)
@@ -749,7 +759,7 @@ public partial class MainWindow : Window
     internal void OnWaveformChosen(double? progress)
     {
         _draggingSlider = false;
-        if (progress is not { } chosen) UpdatePosition();
+        if (progress is not { } chosen) UpdatePosition(_vm.Player.Position);
         else if (_vm.PlayerState != PlayerState.Stopped) Seek();
         else if (_vm.Current is { } song) _vm.Play(song, chosen); // the waveform of the selected song
     }
@@ -768,7 +778,13 @@ public partial class MainWindow : Window
         else Seek();
     }
 
-    private void Seek() => _ = _vm.Player.SeekAsync(TimeSpan.FromSeconds(PositionSlider.Value));
+    private async void Seek()
+    {
+        _seeks++;
+        await _vm.Player.SeekAsync(TimeSpan.FromSeconds(PositionSlider.Value));
+        _playbackClock = new PlaybackClock();
+        _seeks--;
+    }
 
     private static string Format(TimeSpan time) => time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
 
@@ -834,6 +850,7 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             DiagnosticsVisible = false;
+            _ = _vm.Player.StopAsync(); // nothing on the screen could stop the music anymore
             Hide();
         }
     }

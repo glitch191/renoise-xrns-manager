@@ -51,6 +51,27 @@ public sealed class AudioTests : IDisposable
         Assert.True(source.Read(buffer) <= 44100);
     }
 
+    [Theory]
+    [InlineData(60)]
+    [InlineData(144)]
+    [InlineData(360)]
+    public void Shown_position_advances_evenly_when_the_device_clock_advances_in_steps(int rate)
+    {
+        var clock = new PlaybackClock();
+        var last = -1.0;
+        for (var frame = 0; frame < 3 * rate; frame++)
+        {
+            var time = (double)frame / rate;
+            var device = 40 + Math.Floor(time / 0.02) * 0.02; // steps of 20 ms
+            var shown = clock.Advance(TimeSpan.FromSeconds(device), TimeSpan.FromSeconds(time)).TotalSeconds;
+            if (frame > 0) Assert.InRange((shown - last) * rate, 0.9, 1.1);
+            Assert.InRange(shown - device, -0.025, 0.025);
+            last = shown;
+        }
+        // Another place in the song is shown at once.
+        Assert.Equal(10, clock.Advance(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(3)).TotalSeconds, 0.001);
+    }
+
     [Fact]
     public void Waveform_shows_where_the_sound_is()
     {

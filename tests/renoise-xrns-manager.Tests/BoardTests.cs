@@ -108,6 +108,25 @@ public sealed class BoardTests : IDisposable
                 window.OnWaveformChosen(0.8);
                 await Until(() => player.Position.TotalSeconds > 20);
                 Assert.InRange(player.Position.TotalSeconds, 23.8, 25);
+
+                // The handle advances on the frames of the screen, a little each time and never back.
+                var range = (System.Windows.Controls.Slider)slider;
+                Assert.InRange(range.Value, 23.8, 25.5);
+                var values = new List<double>();
+                range.ValueChanged += (_, e) => values.Add(e.NewValue);
+                await Task.Delay(1000);
+                var steps = values.Zip(values.Skip(1), (a, b) => b - a).ToList();
+                Assert.True(steps.Count > 25, $"Only {steps.Count} steps in one second.");
+                Assert.All(steps, step => Assert.True(step > 0));
+                TestContext.Current.TestOutputHelper?.WriteLine($"{steps.Count} steps per second, longest {steps.Max() * 1000:0.0} ms");
+
+                // Closing the window ends the music, also when the application stays in the notification area.
+                settings.CloseBehavior = CloseBehavior.KeepInNotificationArea;
+                window.Close();
+                Assert.False(window.IsVisible);
+                await Until(() => player.State == PlayerState.Stopped && vm.Playing is null);
+                settings.CloseBehavior = CloseBehavior.Quit;
+                window.Show();
             }
             vm.SetSelection([vm.AllSongs.Single(s => s.Name == "Song 0")]);
             await Until(() => vm.Playing is null && !waveform.HasWaveform); // Song 0 has no WAV

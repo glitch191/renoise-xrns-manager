@@ -250,7 +250,7 @@
   <!-- Slider -->
   <Style TargetType="Slider">
     <Setter Property="Height" Value="32"/>
-    <!-- Rounded layout units are not whole pixels at every zoom, so the handle would change its width while it moves. -->
+    <!-- The handle moves by less than a pixel per frame. Rounding each of its edges would change its width on the way. -->
     <Setter Property="UseLayoutRounding" Value="False"/>
     <Setter Property="IsMoveToPointEnabled" Value="True"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual}"/>
@@ -270,7 +270,7 @@
                 </RepeatButton>
               </Track.DecreaseRepeatButton>
               <Track.Thumb>
-                <Thumb Width="12" Height="16">
+                <Thumb Width="12" Height="16" SnapsToDevicePixels="False">
                   <Thumb.Template>
                     <ControlTemplate TargetType="Thumb"><Border Background="{StaticResource TextBrush}" CornerRadius="3" Margin="3,0"/></ControlTemplate>
                   </Thumb.Template>
