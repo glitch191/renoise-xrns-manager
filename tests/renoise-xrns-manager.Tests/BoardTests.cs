@@ -62,10 +62,15 @@ public sealed class BoardTests : IDisposable
             var renoise = new RenoiseHost(settings);
             var vm = new MainViewModel(_library.Paths, settings, service, player, new RenderQueue(_library.Database, settings, renoise, Path.Combine(_library.Paths.DataDir, "bridge")), renoise);
             var window = new MainWindow(vm, _library.Paths) { ShowActivated = false, ShowInTaskbar = false };
-            window.SourceInitialized += (_, _) => (window.Left, window.Top, window.Width, window.Height) = (-9000, 0, 1900, 900);
+            window.SourceInitialized += (_, _) =>
+            {
+                HwndSource.FromHwnd(new WindowInteropHelper(window).Handle).AddHook(AllowLargerThanScreen);
+                (window.Left, window.Top, window.Width, window.Height) = (-9000, 0, 1900, 900);
+            };
             service.SetScope(_library.Music, []);
             service.Start();
             window.Show();
+            Assert.Equal((1900, 900), (window.ActualWidth, window.ActualHeight));
             await Until(() => vm.AllSongs.Count == 6 && Lists(window).Count >= 6 && Lists(window)[^1].Items.Count == 1);
 
             var release = Column(window, SongStatus.Release);
@@ -281,6 +286,18 @@ public sealed class BoardTests : IDisposable
         Assert.Equal(move, Call("DragEnter", data, 1, point, move));
         Assert.Equal(move, Call("DragOver", 1, point, move));
         Assert.Equal(move, Call("Drop", data, 0, point, move));
+    }
+
+    /// <summary>Windows limits a window to the size of the screen, which is small on build servers. The columns need more room.</summary>
+    private static nint AllowLargerThanScreen(nint window, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        const int getMinMaxInfo = 0x24, maxTrackSize = 32; // offset of ptMaxTrackSize in MINMAXINFO
+        if (message == getMinMaxInfo)
+        {
+            Marshal.WriteInt32(lParam, maxTrackSize, 8000);
+            Marshal.WriteInt32(lParam, maxTrackSize + 4, 8000);
+        }
+        return 0;
     }
 
     private static FrameworkElement Column(DependencyObject window, int status) =>
