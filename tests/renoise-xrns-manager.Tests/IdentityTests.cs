@@ -91,11 +91,18 @@ public sealed class IdentityTests : IDisposable
         Assert.Empty(_library.Database.GetMatchCandidates());
     }
 
-    [Fact]
-    public void Chain_of_renames_is_followed()
+    [Theory]
+    [InlineData(0)] // same size and same time: only the file id and the content tell the songs apart
+    [InlineData(1)]
+    public void Chain_of_renames_is_followed(int minutesApart)
     {
-        var a = Prepare("a.xrns");
-        var b = Prepare("b.xrns");
+        var time = new DateTime(2024, 5, 1, 12, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(_library.AddSong("a.xrns"), time);
+        File.SetLastWriteTimeUtc(_library.AddSong("b.xrns"), time.AddMinutes(minutesApart));
+        Assert.Equal(new FileInfo(_library.File("a.xrns")).Length, new FileInfo(_library.File("b.xrns")).Length);
+        _library.Sync();
+        var a = _library.Mark("a.xrns");
+        var b = _library.Mark("b.xrns");
         File.Move(_library.File("b.xrns"), _library.File("c.xrns"));
         File.Move(_library.File("a.xrns"), _library.File("b.xrns"));
         _library.Sync();

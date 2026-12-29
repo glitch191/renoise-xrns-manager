@@ -54,6 +54,23 @@ public sealed class ShellTests : IDisposable
     }
 
     [Fact]
+    public void Another_version_takes_the_place_of_the_running_one()
+    {
+        var key = "renoise-xrns-manager-tests-" + Guid.NewGuid().ToString("N");
+        var old = AppInstance.TryAcquire(key, "1.0.0")!;
+        Assert.Null(AppInstance.TryAcquire(key, "1.0.0"));
+        Assert.True(AppInstance.IsRunning(key, "1.0.0"));
+        Assert.False(AppInstance.IsRunning(key, "2.0.0"));
+        Assert.Null(AppInstance.Replace(key, "2.0.0", TimeSpan.FromMilliseconds(300))); // it does not answer
+
+        old.Listen(() => { }, old.Dispose);
+        using var next = AppInstance.Replace(key, "2.0.0", TimeSpan.FromSeconds(10));
+        Assert.NotNull(next);
+        Assert.True(AppInstance.IsRunning(key, "2.0.0"));
+        Assert.False(AppInstance.IsRunning(key, "1.0.0"));
+    }
+
+    [Fact]
     public void Startup_entry_is_off_until_enabled()
     {
         var entry = new StartupEntry(_root, "Run");

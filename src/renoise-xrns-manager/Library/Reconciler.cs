@@ -37,18 +37,27 @@ public sealed class Reconciler(
 
         var matched = new HashSet<long>();
         var changed = new List<(DiskFile File, Song Song)>();
+        var unchanged = new List<(DiskFile File, Song Song)>();
         var fresh = new List<DiskFile>();
         foreach (var file in disk)
         {
             if (!byPath.TryGetValue(Database.PathKey(file.Path), out var song)) { fresh.Add(file); continue; }
             matched.Add(song.Id);
-            if (song.IsMissing || !SameStamp(song, file)) changed.Add((file, song));
-            else if (song.Path != file.Path) result.Updated.Add(song with { Path = file.Path }); // only the case changed
+            if (song.IsMissing || !SameStamp(song, file)) { changed.Add((file, song)); continue; }
+            unchanged.Add((file, song));
+            if (song.Path != file.Path) result.Updated.Add(song with { Path = file.Path }); // only the case changed
         }
 
         if (changed.Count == 0 && fresh.Count == 0 && songs.All(s => matched.Contains(s.Id) || s.IsMissing)) return result;
 
         var gone = songs.Where(s => !matched.Contains(s.Id) && (s.IsMissing || !fileExists(s.Path))).ToList();
+        // A file that looks unchanged can be another song with the same size and time, renamed to this path.
+        foreach (var (file, song) in unchanged)
+            if (gone.Any(g => g.Sha256 is not null && SameStamp(g, file)) && getFileId(file.Path) != song.FileId)
+            {
+                result.Updated.RemoveAll(u => u.Id == song.Id);
+                changed.Add((file, song));
+            }
         FollowRenameChains(changed, gone, result);
         foreach (var (file, song) in changed) result.Updated.Add(Moved(song, file, getFileId(file.Path)));
         MatchNewFiles(fresh, gone, result);

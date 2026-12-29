@@ -50,12 +50,22 @@ public static class Program
 
     private static int RunWindow(AppPaths paths)
     {
-        using var instance = AppInstance.TryAcquire(paths.InstanceKey);
-        if (instance is null)
+        var version = Views.SettingsView.AppVersion;
+        var acquired = AppInstance.TryAcquire(paths.InstanceKey, version);
+        if (acquired is null && !AppInstance.IsRunning(paths.InstanceKey, version))
+        {
+            // Another version is running, perhaps hidden in the notification area. The one just started replaces it.
+            acquired = AppInstance.Replace(paths.InstanceKey, version, TimeSpan.FromSeconds(30));
+            if (acquired is null)
+                ShowMessage($"Another version of {AppPaths.AppName} is still running, so version {version} was not opened.\n\n"
+                    + "Right-click its icon in the notification area next to the clock, choose Quit, then start this version again.");
+        }
+        if (acquired is null)
         {
             AppInstance.NotifyActivate(paths.InstanceKey);
             return 0;
         }
+        using var instance = acquired;
         // Opened before the interface exists, so a damaged file is reported without a half loaded window.
         var database = new Database(paths.DatabaseFile);
         return new App(paths, instance, database).Run();

@@ -54,7 +54,7 @@ public partial class App : Application
         _window = new MainWindow(vm, _paths);
         MainWindow = _window;
         _window.QuitRequested += Quit;
-        _instance.Listen(() => Dispatcher.BeginInvoke(_window.BringToFront));
+        _instance.Listen(() => Dispatcher.BeginInvoke(_window.BringToFront), () => Dispatcher.BeginInvoke(_window.RequestQuit));
         UpdateTray();
         _window.CloseBehaviorChanged += UpdateTray;
         _window.Show();
