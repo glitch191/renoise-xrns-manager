@@ -218,7 +218,7 @@ public sealed class BoardTests : IDisposable
         }
         await Until(() => bar.Shown > 0.399);
         CompositionTarget.Rendering -= OnFrame;
-        Assert.True(shown.Count > 30, $"Only {shown.Count} steps.");
+        if (SystemParameters.ClientAreaAnimation) Assert.True(shown.Count > 30, $"Only {shown.Count} steps.");
         Assert.Equal(shown.Order(), shown);
         bar.Value = 5; // the next song starts again without moving back slowly
         Assert.Equal(0.05, bar.Shown, 0.001);
@@ -249,7 +249,8 @@ public sealed class BoardTests : IDisposable
             Assert.InRange((ghost.Position - start).Length, 0, 1.5); // starts on the card
             pointer.Offset(500, 125); // 400 and 100 at 125%
             await Until(() => (ghost.Position - start).X > 20);
-            Assert.True((ghost.Position - start).X < 395, "The card must not jump to the pointer.");
+            // Without the "Animation effects" of Windows, as on build servers, it goes there at once.
+            if (SystemParameters.ClientAreaAnimation) Assert.True((ghost.Position - start).X < 395, "The card must not jump to the pointer.");
             await Until(() => (ghost.Position - start - new Vector(400, 100)).Length < 1.5);
         }
         Assert.Empty(layer.Children);
