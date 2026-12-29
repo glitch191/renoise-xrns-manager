@@ -1,6 +1,6 @@
 namespace RenoiseXrnsManager.Data;
 
-/// <summary>Locations of everything the application stores. Nothing here is in the music folder.</summary>
+/// <summary>Locations of everything the application stores. Nothing here is in the music folders.</summary>
 public sealed class AppPaths
 {
     public const string AppName = "renoise-xrns-manager";

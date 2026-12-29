@@ -110,8 +110,15 @@ public sealed class RenoiseBridge : IDisposable
 
     private static void TryDelete(string file)
     {
-        try { File.Delete(file); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Error("Removing " + Path.GetFileName(file), e); }
+        for (var attempt = 0; ; attempt++)
+        {
+            try { File.Delete(file); return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 20) { Log.Error("Removing " + Path.GetFileName(file), e); return; }
+                Thread.Sleep(10); // the tool is reading it
+            }
+        }
     }
 
     public void Dispose() => _lock.Dispose();

@@ -10,7 +10,11 @@ namespace RenoiseXrnsManager.Views;
 /// <summary>State of the main window. All members are used on the interface thread only.</summary>
 public sealed class MainViewModel : Observable
 {
-    private sealed record UndoStep(string Description, IReadOnlyDictionary<long, int>? Statuses, IReadOnlyDictionary<long, IReadOnlyList<long>>? Tags);
+    private sealed record UndoStep(string Description, IReadOnlyList<long> Songs, IReadOnlyDictionary<long, IReadOnlyList<long>>? Tags = null)
+    {
+        /// <summary>Known once the change is stored, which is before an undo can run.</summary>
+        public IReadOnlyList<SongPlace> Places { get; set; } = [];
+    }
 
     private readonly AppPaths _paths;
     private readonly Stack<UndoStep> _undo = new();
@@ -102,6 +106,24 @@ public sealed class MainViewModel : Observable
         Refresh();
     }
 
+    // Order and cards of the board
+
+    public ColumnLayout LayoutOf(int status) => Settings.ColumnLayouts.GetValueOrDefault(status) ?? new ColumnLayout();
+
+    public void SetBoardLayout(SongOrder order, bool compact)
+    {
+        (Settings.BoardOrder, Settings.CompactCards) = (order, compact);
+        SaveSettings();
+        Refresh();
+    }
+
+    public void SetColumnLayout(int status, ColumnLayout layout)
+    {
+        if (layout == new ColumnLayout()) Settings.ColumnLayouts.Remove(status); else Settings.ColumnLayouts[status] = layout;
+        SaveSettings();
+        Refresh();
+    }
+
     public SongFilter Filter
     {
         get => _filter;
@@ -174,7 +196,7 @@ public sealed class MainViewModel : Observable
     {
         if (_snapshot is not null && snapshot.Version <= _snapshot.Version) return;
         _snapshot = snapshot;
-        var root = snapshot.Root ?? "";
+        var roots = snapshot.Roots;
         var tags = snapshot.Tags.Select(t => new TagItem(t.Id, t.Name, t.Color)).ToList();
         if (!tags.SequenceEqual(Tags)) { Tags = tags; Raise(nameof(Tags)); }
         var tagById = Tags.ToDictionary(t => t.Id);
@@ -189,14 +211,17 @@ public sealed class MainViewModel : Observable
             var songTags = entry.Song.TagIds.Select(id => tagById.GetValueOrDefault(id)).OfType<TagItem>()
                 .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             var status = statusNames.GetValueOrDefault(entry.Song.Status, "n/a");
-            if (!_songs.TryGetValue(entry.Song.Id, out var item)) _songs[entry.Song.Id] = item = new SongItem(entry, root, songTags, status);
-            item.Update(entry, root, songTags, status, open.Contains(entry.Song.Id));
+            if (!_songs.TryGetValue(entry.Song.Id, out var item)) _songs[entry.Song.Id] = item = new SongItem(entry, roots, songTags, status);
+            item.Update(entry, roots, songTags, status, open.Contains(entry.Song.Id));
         }
         foreach (var id in _songs.Keys.Where(id => !seen.Contains(id)).ToList()) _songs.Remove(id);
 
-        FolderProblem = snapshot.Root is not null && !snapshot.RootExists
-            ? $"The music folder is not available: {snapshot.Root}. Reconnect the drive or choose another folder in Settings. The list is empty until then, nothing was deleted."
-            : null;
+        FolderProblem = snapshot.UnavailableRoots.Count switch
+        {
+            0 => null,
+            1 => $"This music folder is not available: {snapshot.UnavailableRoots[0]}. Reconnect the drive or change the folders in Settings. Its songs are hidden until then, nothing was deleted.",
+            _ => $"These music folders are not available: {string.Join(", ", snapshot.UnavailableRoots)}. Reconnect the drives or change the folders in Settings. Their songs are hidden until then, nothing was deleted.",
+        };
         Raise(nameof(FolderProblem));
         if (_filter.Tags.Any(id => !tagById.ContainsKey(id)))
             _filter = _filter with { Tags = _filter.Tags.Where(tagById.ContainsKey).ToHashSet() };
@@ -214,14 +239,14 @@ public sealed class MainViewModel : Observable
         BeforeRefresh?.Invoke();
         UpdateColumns();
 
-        var visible = Sort(_songs.Values.Where(s => _filter.Matches(s.Entry))).ToList();
+        var visible = _songs.Values.Where(s => _filter.Matches(s.Entry)).ToList();
+        var byStatus = visible.ToLookup(s => s.Status);
         foreach (var column in Columns)
         {
-            var songs = visible.Where(s => s.Status == column.Status).ToList();
-            column.Items.Sync(IsListView ? [] : songs);
-            column.Count = songs.Count;
+            column.Items.Sync(IsListView ? [] : [.. Sort(byStatus[column.Status], column.Order)]);
+            column.Count = byStatus[column.Status].Count();
         }
-        Rows.Sync(IsListView ? BuildRows(visible) : []);
+        Rows.Sync(IsListView ? BuildRows([.. Sort(visible)]) : []);
 
         var present = _songs.Values.Count(s => !s.Song.IsMissing);
         NoWavCount = _songs.Values.Count(s => !s.Song.IsMissing && s.WavState == WavState.None);
@@ -232,10 +257,10 @@ public sealed class MainViewModel : Observable
         Summary = (_filter.IsActive ? $"{visible.Count} of {present} songs" : $"{present} songs")
             + (_snapshot.PendingReads > 0 ? $", reading {_snapshot.PendingReads}" : "");
         Raise(nameof(Summary));
-        EmptyText = visible.Count > 0 || _snapshot.Root is null || !_snapshot.RootExists ? null
+        EmptyText = visible.Count > 0 || _snapshot.Roots.Count == 0 || !_snapshot.IsAvailable ? null
             : _filter.Missing ? "No song is missing."
             : _filter.IsActive ? "No song matches the filters. Use Clear filters to see all songs."
-            : "This folder contains no .xrns file yet. Save a song there from Renoise, or choose another folder in Settings.";
+            : "There is no .xrns file in your music folders yet. Save a song there from Renoise, or add another folder in Settings.";
         Raise(nameof(EmptyText));
         Raise(nameof(IsEmpty));
 
@@ -253,10 +278,31 @@ public sealed class MainViewModel : Observable
             if (!existing.TryGetValue(status.Id, out var column))
                 column = new StatusColumn(status) { UserCollapsed = Settings.CollapsedColumns.Contains(status.Id) };
             column.Update(status);
+            var layout = LayoutOf(status.Id);
+            (column.Order, column.IsCompact) = (layout.Order ?? Settings.BoardOrder, layout.Compact ?? Settings.CompactCards);
             if (column.LastExpanded <= 0) column.LastExpanded = -columns.Count; // the first columns keep their place
             columns.Add(column);
         }
         Columns.Sync(columns);
+    }
+
+    /// <summary>For a column of the board. Pinned songs come first.</summary>
+    private static IEnumerable<SongItem> Sort(IEnumerable<SongItem> songs, SongOrder order)
+    {
+        var byName = StringComparer.CurrentCultureIgnoreCase;
+        var pinned = songs.OrderByDescending(s => s.IsPinned);
+        return (order switch
+        {
+            SongOrder.Manual => pinned.ThenBy(s => s.Song.Position).ThenBy(s => s.Id),
+            SongOrder.NameDown => pinned.ThenByDescending(s => s.Name, byName),
+            SongOrder.Newest => pinned.ThenByDescending(s => s.Song.ModifiedUtc),
+            SongOrder.Oldest => pinned.ThenBy(s => s.Song.ModifiedUtc),
+            SongOrder.BpmUp => pinned.ThenBy(s => s.Song.Bpm ?? double.MaxValue),
+            SongOrder.BpmDown => pinned.ThenByDescending(s => s.Song.Bpm ?? -1),
+            SongOrder.Largest => pinned.ThenByDescending(s => s.Song.Size),
+            SongOrder.Smallest => pinned.ThenBy(s => s.Song.Size),
+            _ => pinned,
+        }).ThenBy(s => s.Name, byName).ThenBy(s => s.Id);
     }
 
     private IEnumerable<SongItem> Sort(IEnumerable<SongItem> songs)
@@ -292,19 +338,31 @@ public sealed class MainViewModel : Observable
 
     // Folder tree
 
+    private IReadOnlyList<string> _treeRoots = [];
+
     private void UpdateFolders(LibrarySnapshot snapshot)
     {
-        if (snapshot.Root is null) { Folders.Clear(); return; }
-        if (Folders.Count == 0 || Folders[0].Path != snapshot.Root)
+        var roots = snapshot.Roots;
+        if (!roots.SequenceEqual(_treeRoots))
         {
+            // With several music folders, a line above them shows the songs of all.
+            _treeRoots = roots;
             Folders.Clear();
-            Folders.Add(new FolderNode(snapshot.Root, Path.GetFileName(snapshot.Root) is { Length: > 0 } name ? name : snapshot.Root) { IsExpanded = true });
+            var nodes = roots.Select(r => new FolderNode(r, LibraryScope.NameOf(r, roots)) { IsExpanded = true }).ToList();
+            if (nodes.Count > 1)
+            {
+                var all = new FolderNode("All music folders", "All folders") { IsExpanded = true };
+                foreach (var node in nodes) all.Children.Add(node);
+                nodes = [all];
+            }
+            foreach (var node in nodes) Folders.Add(node);
         }
+        if (roots.Count == 0) return;
         var children = snapshot.Folders.ToLookup(f => Path.GetDirectoryName(f)!, StringComparer.OrdinalIgnoreCase);
         var songFolders = snapshot.Songs.Where(s => !s.Song.IsMissing).GroupBy(s => Path.GetDirectoryName(s.Song.Path)!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-        UpdateNode(Folders[0]);
-        if (_filter.Folder is { } folder && !snapshot.Folders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+        if (roots.Count > 1) Folders[0].Count = Folders[0].Children.Sum(UpdateNode); else UpdateNode(Folders[0]);
+        if (_filter.Folder is { } folder && !(roots.Count > 1 && roots.Contains(folder)) && !snapshot.Folders.Contains(folder, StringComparer.OrdinalIgnoreCase))
             _filter = _filter with { Folder = null }; // the filtered folder was removed or renamed
 
         int UpdateNode(FolderNode node)
@@ -319,7 +377,7 @@ public sealed class MainViewModel : Observable
         }
     }
 
-    /// <summary>Shows only one folder and its sub folders. The music folder itself shows everything.</summary>
+    /// <summary>Shows only one folder and its sub folders. The first line shows everything.</summary>
     public void FilterFolder(FolderNode node)
     {
         var folder = node == Folders.FirstOrDefault() ? null : node.Path;
@@ -337,9 +395,39 @@ public sealed class MainViewModel : Observable
     {
         var changed = songs.Where(s => s.Status != status).ToList();
         if (changed.Count == 0) return;
-        _undo.Push(new UndoStep($"status of {Describe(changed)}", changed.ToDictionary(s => s.Id, s => s.Status), null));
         var update = changed.ToDictionary(s => s.Id, _ => status);
-        await Library.UpdateAsync(db => db.SetStatus(update));
+        await ChangePlacesAsync("status", changed, db => db.SetStatus(update));
+    }
+
+    /// <summary>Puts songs at a place of a column that has the manual order. The index counts the songs shown there now.</summary>
+    public async Task PlaceAsync(IReadOnlyList<SongItem> songs, StatusColumn column, int index)
+    {
+        if (songs.Count == 0) return;
+        // They keep the order in which they are shown.
+        var moved = songs.OrderBy(s => IndexOf(Columns, c => c.Status == s.Status)).ThenBy(s => Columns.FirstOrDefault(c => c.Status == s.Status)?.Items.IndexOf(s) ?? 0).ToList();
+        var others = column.Items.Where(s => !moved.Contains(s)).ToList();
+        var above = column.Items.Take(index).Count(s => !moved.Contains(s));
+        if (moved.All(s => s.Status == column.Status) && column.Items.SequenceEqual([.. others.Take(above), .. moved, .. others.Skip(above)])) return;
+        // Songs hidden by a filter keep their place, so the new place is described by a song that is shown.
+        var after = above == others.Count;
+        long? neighbor = others.Count == 0 ? null : others[after ? above - 1 : above].Id;
+        var ids = moved.Select(s => s.Id).ToList();
+        await ChangePlacesAsync(moved.All(s => s.Status == column.Status) ? "order" : "status", moved, db => db.PlaceSongs(ids, column.Status, neighbor, after));
+    }
+
+    private static int IndexOf(IEnumerable<StatusColumn> columns, Func<StatusColumn, bool> match) => columns.TakeWhile(c => !match(c)).Count();
+
+    public Task PinAsync(IReadOnlyList<SongItem> songs, bool pinned)
+    {
+        var ids = songs.Select(s => s.Id).ToList();
+        return ids.Count == 0 ? Task.CompletedTask : ChangePlacesAsync(pinned ? "pinning" : "unpinning", songs, db => db.SetPinned(ids, pinned));
+    }
+
+    private async Task ChangePlacesAsync(string what, IReadOnlyList<SongItem> songs, Func<Database, IReadOnlyList<SongPlace>> change)
+    {
+        var step = new UndoStep($"{what} of {Describe(songs)}", [.. songs.Select(s => s.Id)]);
+        _undo.Push(step);
+        await Library.UpdateAsync(db => { step.Places = change(db); });
     }
 
     public Task AddTagAsync(IReadOnlyList<SongItem> songs, string name) => ChangeTagsAsync(songs, db => db.GetOrCreateTag(name), true);
@@ -350,7 +438,7 @@ public sealed class MainViewModel : Observable
     {
         var before = songs.ToDictionary(s => s.Id, s => s.Song.TagIds);
         if (before.Count == 0) return;
-        _undo.Push(new UndoStep($"tags of {Describe(songs)}", null, before));
+        _undo.Push(new UndoStep($"tags of {Describe(songs)}", [.. before.Keys], before));
         await Library.UpdateAsync(db => KeepForUndo(db.ChangeSongTag(before.Keys, getTag(db), add)));
     }
 
@@ -365,11 +453,11 @@ public sealed class MainViewModel : Observable
         if (!_undo.TryPop(out var step)) { Message = "Nothing to undo."; return []; }
         await Library.UpdateAsync(db =>
         {
-            if (step.Statuses is not null) db.SetStatus(step.Statuses);
+            db.RestorePlaces(step.Places);
             if (step.Tags is not null) KeepForUndo(db.SetSongTags(step.Tags, _unusedTags));
         });
         Message = "Undone: " + step.Description + ".";
-        return [.. (step.Statuses?.Keys ?? step.Tags!.Keys)];
+        return step.Songs;
     }
 
     private static string Describe(IReadOnlyList<SongItem> songs) => songs.Count == 1 ? $"\"{songs[0].Name}\"" : $"{songs.Count} songs";

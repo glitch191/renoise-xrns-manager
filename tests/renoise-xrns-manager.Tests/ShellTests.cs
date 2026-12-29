@@ -79,12 +79,15 @@ public sealed class ShellTests : IDisposable
         var paths = new AppPaths();
         var settings = new Settings();
         Assert.True(new StartupEntry(_root, paths, @"C:\a b\v1.exe", "Run").Prepare(settings));
-        Assert.Equal("\"C:\\a b\\v1.exe\"", Run);
+        Assert.Equal("\"C:\\a b\\v1.exe\" --tray", Run);
+
+        // Version 1.1 wrote an entry that opens the window.
+        using (var key = _root.CreateSubKey("Run")) key.SetValue(AppPaths.AppName, "\"C:\\a b\\v1.exe\"");
 
         var updated = new StartupEntry(_root, paths, @"C:\a b\v2.exe", "Run");
         Assert.True(updated.IsEnabled);
         Assert.False(updated.Prepare(settings));
-        Assert.Equal("\"C:\\a b\\v2.exe\"", Run);
+        Assert.Equal("\"C:\\a b\\v2.exe\" --tray", Run);
 
         // The user turned it off, here or in another program.
         updated.Set(false);
@@ -103,7 +106,7 @@ public sealed class ShellTests : IDisposable
             Assert.False(entry.Prepare(new Settings())); // only the user turns it on for another folder
             Assert.Null(Run);
             entry.Set(true);
-            Assert.Equal($"\"C:\\v1.exe\" --data-dir \"{folder}\"", Run);
+            Assert.Equal($"\"C:\\v1.exe\" --tray --data-dir \"{folder}\"", Run);
             Assert.True(entry.IsEnabled);
 
             // The normal data folder does not take the entry over.

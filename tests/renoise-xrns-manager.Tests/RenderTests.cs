@@ -77,6 +77,21 @@ public sealed class RenderTests : IDisposable
     }
 
     [Fact]
+    public async Task Exchange_files_are_removed_while_the_tool_reads_them()
+    {
+        var folder = Path.Combine(_library.Paths.DataDir, "other bridge");
+        using var bridge = new RenoiseBridge(folder);
+        bridge.Send("finish");
+        var request = Path.Combine(folder, "request.txt");
+        var reading = new FileStream(request, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var removal = Task.Run(bridge.RemoveFiles, TestContext.Current.CancellationToken);
+        await Task.Delay(60, TestContext.Current.CancellationToken);
+        reading.Dispose();
+        await removal;
+        Assert.False(File.Exists(request));
+    }
+
+    [Fact]
     public async Task Existing_wav_is_only_replaced_when_asked()
     {
         var ids = AddSongs("One.xrns", "Two.xrns", "Three.xrns");

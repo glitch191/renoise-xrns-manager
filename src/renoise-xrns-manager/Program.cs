@@ -9,17 +9,20 @@ public static class Program
     private const string Usage = """
         Options:
           --data-dir <folder>            Store the library, settings and logs in another folder.
+          --tray                         Start in the notification area, without a window.
         """;
 
     [STAThread]
     public static int Main(string[] args)
     {
         string? dataDir = null;
+        var inTray = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--data-dir" when i + 1 < args.Length: dataDir = args[++i]; break;
+                case StartupEntry.TrayOption: inTray = true; break;
                 default:
                     ShowMessage($"Unknown or incomplete option: {args[i]}\n\n{Usage}");
                     return 2;
@@ -30,7 +33,7 @@ public static class Program
         {
             var paths = new AppPaths(dataDir);
             Log.Initialize(paths);
-            return RunWindow(paths);
+            return RunWindow(paths, inTray);
         }
         catch (DatabaseDamagedException e)
         {
@@ -48,7 +51,7 @@ public static class Program
         }
     }
 
-    private static int RunWindow(AppPaths paths)
+    private static int RunWindow(AppPaths paths, bool inTray)
     {
         var version = Views.SettingsView.AppVersion;
         var acquired = AppInstance.TryAcquire(paths.InstanceKey, version);
@@ -62,13 +65,13 @@ public static class Program
         }
         if (acquired is null)
         {
-            AppInstance.NotifyActivate(paths.InstanceKey);
+            if (!inTray) AppInstance.NotifyActivate(paths.InstanceKey);
             return 0;
         }
         using var instance = acquired;
         // Opened before the interface exists, so a damaged file is reported without a half loaded window.
         var database = new Database(paths.DatabaseFile);
-        return new App(paths, instance, database).Run();
+        return new App(paths, instance, database, inTray).Run();
     }
 
     private static void ShowMessage(string text) => MessageBoxW(0, text, AppPaths.AppName, 0x40);

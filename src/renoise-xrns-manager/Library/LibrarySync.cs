@@ -2,7 +2,7 @@ using RenoiseXrnsManager.Data;
 
 namespace RenoiseXrnsManager.Library;
 
-/// <summary>One complete pass: scan the folder, compare with the database, store the differences.</summary>
+/// <summary>One complete pass: scan the folders, compare with the database, store the differences.</summary>
 public static class LibrarySync
 {
     public static (ScanResult Scan, ReconcileResult Changes) Run(Database database, LibraryScope scope, Func<Song, bool> confirmMissing)
@@ -13,8 +13,6 @@ public static class LibrarySync
         try
         {
             var scan = FolderScanner.Scan(scope);
-            // An unavailable folder says nothing about its songs.
-            if (!scan.RootExists) return (scan, new ReconcileResult());
 
             var ids = new Dictionary<string, string>();
             var hashes = new Dictionary<string, string?>();
@@ -22,7 +20,7 @@ public static class LibrarySync
                 path => ids.TryGetValue(path, out var id) ? id : ids[path] = SongFile.GetFileId(path),
                 path => hashes.TryGetValue(path, out var hash) ? hash : hashes[path] = SongFile.TryHash(path),
                 File.Exists, confirmMissing, DateTime.UtcNow);
-            var changes = reconciler.Run(database.GetSongs(), scan.Songs, scope, scan.UnreadableFolders);
+            var changes = reconciler.Run(database.GetSongs(), scan.Songs, scope, [.. scan.UnreadableFolders, .. scan.UnavailableRoots]);
             database.ApplyScan(changes.Updated, changes.Added, changes.Candidates);
             return (scan, changes);
         }

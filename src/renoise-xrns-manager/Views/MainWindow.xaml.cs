@@ -88,7 +88,7 @@ public partial class MainWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         FocusSongs();
-        if (_vm.Settings.MusicFolder is null) await ChooseFirstFolderAsync();
+        if (_vm.Settings.MusicFolders.Count == 0) await ChooseFirstFolderAsync();
     }
 
     private void OnViewModelChanged(string? property)
@@ -296,16 +296,58 @@ public partial class MainWindow : Window
         var play = Add("Play or pause", "Space", _vm.PlayOrPause);
         var open = Add("Open in Renoise", "Enter", OpenSelected);
         Add("Edit tags", "T", EditTags);
+        var pin = Add("", "", () => _ = _vm.PinAsync(_vm.Selected, !AllPinned()));
         var generate = Add("Generate WAV", "", () => _ = GenerateAsync(_vm.Selected, WavState.None));
         var replace = Add("Replace outdated WAV", "", () => _ = GenerateAsync(_vm.Selected, WavState.Outdated));
         menu.Opened += (_, _) =>
         {
             play.IsEnabled = _vm.Current is { WavState: not WavState.None };
             open.IsEnabled = _vm.Current is { Song.IsMissing: false };
+            pin.Header = AllPinned() ? "Unpin" : "Pin to the top of the column";
+            pin.Visibility = _vm.IsListView ? Visibility.Collapsed : Visibility.Visible;
             generate.IsEnabled = _vm.Selected.Any(s => CanGenerate(s, WavState.None));
             replace.IsEnabled = _vm.Selected.Any(s => CanGenerate(s, WavState.Outdated));
         };
         return menu;
+    }
+
+    private bool AllPinned() => _vm.Selected.Count > 0 && _vm.Selected.All(s => s.IsPinned);
+
+    // Order and cards of the board
+
+    private ContextMenu? _layoutMenu;
+
+    private void OnBoardLayout(object sender, RoutedEventArgs e) => ShowLayoutMenu((Button)sender, false, _vm.Settings.BoardOrder, _vm.Settings.CompactCards,
+        (order, compact) => _vm.SetBoardLayout(order!.Value, compact!.Value));
+
+    private void OnColumnLayout(object sender, RoutedEventArgs e)
+    {
+        var status = ((StatusColumn)((FrameworkElement)sender).DataContext).Status;
+        var layout = _vm.LayoutOf(status);
+        ShowLayoutMenu((Button)sender, true, layout.Order, layout.Compact, (order, compact) => _vm.SetColumnLayout(status, new ColumnLayout(order, compact)));
+    }
+
+    /// <summary>Null stands for the choice of the board and is only offered for a column.</summary>
+    private void ShowLayoutMenu(Button button, bool isColumn, SongOrder? order, bool? compact, Action<SongOrder?, bool?> choose)
+    {
+        var menu = _layoutMenu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
+        void Add(string label, bool isChecked, Action action)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = isChecked };
+            // Not the click, because assistive programs switch the item without one.
+            item.Checked += OnChosen;
+            item.Unchecked += OnChosen;
+            menu.Items.Add(item);
+            void OnChosen(object sender, RoutedEventArgs e) { menu.IsOpen = false; action(); }
+        }
+        if (isColumn) Add("Order of the board", order is null, () => choose(null, compact));
+        foreach (var value in Enum.GetValues<SongOrder>()) Add(StatusColumn.OrderLabel(value), order == value, () => choose(value, compact));
+        menu.Items.Add(new Separator());
+        if (isColumn) Add("Cards of the board", compact is null, () => choose(order, null));
+        Add("Full cards", compact == false, () => choose(order, false));
+        Add("Compact cards", compact == true, () => choose(order, true));
+        menu.Closed += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (!_dialogs.IsOpen && !IsTyping) FocusSongs(); });
+        menu.IsOpen = true;
     }
 
     // WAV generation
@@ -493,6 +535,7 @@ public partial class MainWindow : Window
     /// <summary>After a click on a button the arrow keys and shortcuts go to the songs again.</summary>
     private void OnAnyClick(object sender, RoutedEventArgs e)
     {
+        if (_layoutMenu?.IsOpen == true) return;
         if (e.OriginalSource is ToggleButton { IsChecked: true } toggle && (toggle == StatusFilterButton || toggle == TagFilterButton || toggle == WavFilterButton)) return;
         if (InputManager.Current.MostRecentInputDevice is MouseDevice)
             Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (!_dialogs.IsOpen && !IsTyping && !IsInPopup) FocusSongs(); });
@@ -590,17 +633,51 @@ public partial class MainWindow : Window
         if (_vm.IsListView || _vm.Selected.Count == 0) return;
         using var ghost = new DragGhost(DragLayer, card, grab, _vm.Selected.Count);
         DragDrop.DoDragDrop(card, new DataObject(DragFormat, true), DragDropEffects.Move);
+        ShowDropLine(null, 0);
+    }
+
+    private System.Windows.Shapes.Rectangle? _dropLine;
+
+    /// <summary>Shows where the songs would be inserted. Without a list the line disappears.</summary>
+    private void ShowDropLine(SongListBox? list, int index)
+    {
+        if (list is null) { DragLayer.Children.Remove(_dropLine); _dropLine = null; return; }
+        if (_dropLine is null) DragLayer.Children.Insert(0, _dropLine = new System.Windows.Shapes.Rectangle { Height = 3, RadiusX = 1.5, RadiusY = 1.5, Fill = (Brush)FindResource("AccentBrush") });
+        var place = list.TranslatePoint(new Point(4, list.GapAt(index) - 1.5), DragLayer);
+        _dropLine.Width = Math.Max(0, list.ActualWidth - 8);
+        Canvas.SetLeft(_dropLine, place.X);
+        Canvas.SetTop(_dropLine, place.Y);
+    }
+
+    /// <summary>The place under the pointer in a column with the manual order. Null elsewhere, for example over the title.</summary>
+    private (SongListBox List, int Index)? DropPlace(StatusColumn column, DragEventArgs e)
+    {
+        if (column.Order != SongOrder.Manual || column.IsCollapsed || _lists.Find(l => l.DataContext == column) is not { } list || e.GetPosition(list).Y < 0) return null;
+        var index = list.InsertionIndex(e.GetPosition(list));
+        // Pinned songs stay above the others.
+        var pinned = column.Items.Count(s => s.IsPinned);
+        if (_vm.Selected.All(s => !s.IsPinned)) index = Math.Max(index, pinned);
+        else if (_vm.Selected.All(s => s.IsPinned)) index = Math.Min(index, pinned);
+        return (list, index);
     }
 
     private void OnColumnDragOver(object sender, DragEventArgs e)
     {
         var accepted = e.Data.GetDataPresent(DragFormat);
         e.Effects = accepted ? DragDropEffects.Move : DragDropEffects.None;
-        if (accepted) ((Border)sender).Background = (Brush)FindResource("PressedBrush");
         e.Handled = true;
+        if (!accepted) return;
+        ((Border)sender).Background = (Brush)FindResource("PressedBrush");
+        var place = DropPlace((StatusColumn)((FrameworkElement)sender).DataContext, e);
+        place?.List.ScrollDuringDrag(e.GetPosition(place.Value.List));
+        ShowDropLine(place?.List, place?.Index ?? 0);
     }
 
-    private void OnColumnDragLeave(object sender, DragEventArgs e) => ((Border)sender).ClearValue(Border.BackgroundProperty);
+    private void OnColumnDragLeave(object sender, DragEventArgs e)
+    {
+        ((Border)sender).ClearValue(Border.BackgroundProperty);
+        ShowDropLine(null, 0);
+    }
 
     private async void OnColumnDrop(object sender, DragEventArgs e)
     {
@@ -608,7 +685,11 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (!e.Data.GetDataPresent(DragFormat)) return;
         var songs = _vm.Selected;
-        await _vm.SetStatusAsync(songs, ((StatusColumn)((FrameworkElement)sender).DataContext).Status);
+        var column = (StatusColumn)((FrameworkElement)sender).DataContext;
+        if (DropPlace(column, e) is { } place) await _vm.PlaceAsync(songs, column, place.Index);
+        else if (column.Order != SongOrder.Manual && songs.All(s => s.Status == column.Status))
+            _vm.Message = $"To arrange the songs yourself, choose the manual order in the menu of the column \"{column.Title}\".";
+        else await _vm.SetStatusAsync(songs, column.Status);
         SelectSongs([.. songs.Select(s => s.Id)]);
     }
 
@@ -698,23 +779,35 @@ public partial class MainWindow : Window
         CloseBehaviorChanged?.Invoke();
     }
 
-    private void OnChangeFolder(object sender, RoutedEventArgs e)
+    private void OnAddFolders(object sender, RoutedEventArgs e) => AddMusicFolders();
+
+    /// <summary>Lets the user choose folders and adds them to the present ones.</summary>
+    public void AddMusicFolders()
     {
-        if (FolderChoiceView.Browse(_vm.Settings.MusicFolder) is { } folder) SetMusicFolder(folder);
+        var present = _vm.Settings.MusicFolders;
+        var folders = present;
+        string? covered = null;
+        foreach (var folder in FolderChoiceView.Browse(present.LastOrDefault(), true))
+        {
+            if (LibraryScope.Add(folders, folder, out var parent) is { } added) folders = added;
+            else covered = $"\"{folder}\" is already part of {parent}. If its songs are not shown, look at the excluded sub folders in Settings.";
+        }
+        if (folders != present) SetMusicFolders(folders);
+        if (covered is not null) _vm.Message = covered;
     }
 
     private async Task ChooseFirstFolderAsync()
     {
-        var view = new FolderChoiceView(folder => { SetMusicFolder(folder); _dialogs.CloseTop(); });
+        var view = new FolderChoiceView(folder => { SetMusicFolders([folder]); _dialogs.CloseTop(); });
         await _dialogs.ShowAsync("Choose your music folder", view, 620, canCancel: false, focus: view.DefaultButton);
     }
 
-    public void SetMusicFolder(string folder)
+    public void SetMusicFolders(List<string> folders)
     {
-        _vm.Settings.MusicFolder = folder;
+        _vm.Settings.MusicFolders = folders;
         _vm.SaveSettings();
         _vm.ClearFilters();
-        _vm.Library.SetScope(folder, _vm.Settings.ExcludedFolders);
+        _vm.Library.SetScope(folders, _vm.Settings.ExcludedFolders);
     }
 
     public Task<bool> ConfirmAsync(string title, string text, string confirmLabel) => _dialogs.ConfirmAsync(title, text, confirmLabel);

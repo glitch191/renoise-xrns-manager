@@ -3,7 +3,7 @@ using RenoiseXrnsManager.Audio;
 
 namespace RenoiseXrnsManager.Rendering;
 
-/// <summary>Checks a rendered WAV and puts it next to its song. The only code that writes in the music folder.</summary>
+/// <summary>Checks a rendered WAV and puts it next to its song. The only code that writes in the music folders.</summary>
 public static class WavDelivery
 {
     private const float SilenceLevel = 0.00003f; // about -90 dB

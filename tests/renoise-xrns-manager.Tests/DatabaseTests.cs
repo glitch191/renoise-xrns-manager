@@ -117,18 +117,76 @@ public sealed class DatabaseTests : IDisposable
     [Fact]
     public void Older_library_gets_the_default_statuses_and_keeps_its_songs()
     {
+        _library.AddSong("c.xrns");
         _library.AddSong("a.xrns");
+        _library.Sync();
+        _library.AddSong(@"Sub\b.xrns");
         _library.Sync();
         var id = _library.Mark("a.xrns");
         using (var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + Db.FilePath))
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE statuses; PRAGMA user_version=2";
+            command.CommandText = "DROP TABLE statuses; ALTER TABLE songs DROP COLUMN position; ALTER TABLE songs DROP COLUMN pinned; PRAGMA user_version=2";
             command.ExecuteNonQuery();
         }
         Assert.Equal(SongStatus.Defaults, new Database(Db.FilePath).GetStatuses());
+        Assert.Equal(["a", "b", "c"], Order(null)); // the manual order starts with the names
         _library.AssertMarked(id, "a.xrns", "a.xrns");
+    }
+
+    private string[] Order(int? status) =>
+        [.. Db.GetSongs().Where(s => status is null || s.Status == status).OrderBy(s => s.Position).Select(s => Path.GetFileNameWithoutExtension(s.Path))];
+
+    [Fact]
+    public void Songs_can_be_arranged_and_every_change_undone()
+    {
+        const int first = SongStatus.ToSort, draft = SongStatus.Draft;
+        foreach (var name in new[] { "c", "a", "d", "b" }) _library.AddSong(name + ".xrns");
+        _library.Sync();
+        long Id(string name) => _library.Song(name + ".xrns").Id;
+        Assert.Equal(["a", "b", "c", "d"], Order(first));
+
+        var steps = new Stack<(IReadOnlyList<SongPlace> Undo, List<Song> Before)>();
+        void Do(Func<IReadOnlyList<SongPlace>> change) { var before = Db.GetSongs(); steps.Push((change(), before)); }
+
+        Do(() => Db.PlaceSongs([Id("d"), Id("a")], first, Id("c"), false));
+        Assert.Equal(["b", "d", "a", "c"], Order(first));
+        Do(() => Db.PlaceSongs([Id("b")], first, Id("c"), true));
+        Assert.Equal(["d", "a", "c", "b"], Order(first));
+
+        // Without a chosen place songs arrive at the top and keep their order.
+        Do(() => Db.SetStatus(new Dictionary<long, int> { [Id("c")] = draft }));
+        Do(() => Db.SetStatus(new Dictionary<long, int> { [Id("a")] = draft, [Id("d")] = draft }));
+        Assert.Equal(["d", "a", "c"], Order(draft));
+        Do(() => Db.PlaceSongs([Id("b")], draft, Id("d"), true));
+        Assert.Equal(["d", "b", "a", "c"], Order(draft));
+        Do(() => Db.SetPinned([Id("a")], true));
+        Assert.True(_library.Song("a.xrns").IsPinned);
+        Assert.Empty(Db.SetPinned([Id("a")], true));
+        Assert.Empty(Db.PlaceSongs([Id("a")], 999, null, false));
+
+        while (steps.TryPop(out var step))
+        {
+            Db.RestorePlaces(step.Undo);
+            Assert.Equal(step.Before.Select(s => (s.Id, s.Status, s.Position, s.IsPinned)), Db.GetSongs().Select(s => (s.Id, s.Status, s.Position, s.IsPinned)));
+        }
+
+        // A new file, and the songs of a deleted status.
+        _library.AddSong("e.xrns");
+        _library.Sync();
+        Assert.Equal(["e", "a", "b", "c", "d"], Order(first));
+        Db.PlaceSongs([Id("c"), Id("b")], draft, null, false);
+        Db.DeleteStatus(draft, first);
+        Assert.Equal(["c", "b", "e", "a", "d"], Order(first));
+
+        // A changed or moved file keeps its place.
+        Db.SetPinned([Id("e")], true);
+        _library.AddSong("e.xrns", 99, "changed");
+        File.Move(_library.File("b.xrns"), _library.File("z.xrns"));
+        _library.Sync();
+        Assert.Equal(["c", "z", "e", "a", "d"], Order(first));
+        Assert.True(_library.Song("e.xrns").IsPinned);
     }
 
     [Fact]
@@ -177,14 +235,28 @@ public sealed class DatabaseTests : IDisposable
     public void Settings_are_stored_and_invalid_values_corrected()
     {
         var settings = Settings.Load(_library.Paths);
-        Assert.Null(settings.MusicFolder);
-        Assert.Equal(1.25, settings.Zoom);
-        settings.MusicFolder = _library.Music;
+        Assert.Empty(settings.MusicFolders);
+        Assert.Equal((1.25, 1), (settings.Zoom, settings.Volume));
+        settings.Volume = 0.8;
+        settings.MusicFolders = [_library.Music, @"D:\Other"];
         settings.Zoom = 9;
+        settings.BoardOrder = SongOrder.Newest;
+        settings.ColumnLayouts[SongStatus.Draft] = new ColumnLayout(SongOrder.Manual, true);
         settings.Save(_library.Paths);
         var loaded = Settings.Load(_library.Paths);
-        Assert.Equal(_library.Music, loaded.MusicFolder);
-        Assert.Equal(2, loaded.Zoom);
+        Assert.Equal([_library.Music, @"D:\Other"], loaded.MusicFolders);
+        Assert.Equal((2, 0.8), (loaded.Zoom, loaded.Volume)); // chosen by the user
+        Assert.Equal((SongOrder.Newest, false), (loaded.BoardOrder, loaded.CompactCards));
+        Assert.Equal(new ColumnLayout(SongOrder.Manual, true), Assert.Single(loaded.ColumnLayouts).Value);
+        // The settings of versions before 1.2 have a single folder.
+        File.WriteAllText(_library.Paths.SettingsFile, """{ "MusicFolder": "D:\\Songs", "Zoom": 1.5 }""");
+        Assert.Equal([@"D:\Songs"], Settings.Load(_library.Paths).MusicFolders);
+        // Their default volume was 80%.
+        foreach (var (stored, expected) in new[] { ("0.8", 1), ("0.35", 0.35), ("0", 0) })
+        {
+            File.WriteAllText(_library.Paths.SettingsFile, $"{{ \"Volume\": {stored} }}");
+            Assert.Equal(expected, Settings.Load(_library.Paths).Volume);
+        }
         File.WriteAllText(_library.Paths.SettingsFile, "{ damaged");
         Assert.Equal(1.25, Settings.Load(_library.Paths).Zoom);
         Assert.True(File.Exists(_library.Paths.SettingsFile + ".unreadable"));

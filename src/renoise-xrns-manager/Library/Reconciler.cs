@@ -50,7 +50,9 @@ public sealed class Reconciler(
 
         if (changed.Count == 0 && fresh.Count == 0 && songs.All(s => matched.Contains(s.Id) || s.IsMissing)) return result;
 
-        var gone = songs.Where(s => !matched.Contains(s.Id) && (s.IsMissing || !fileExists(s.Path))).ToList();
+        // A folder that cannot be read says nothing about its songs. A copy found elsewhere must not take their data.
+        bool IsHidden(Song song) => unreadableFolders.Any(f => LibraryScope.IsUnder(song.Path, f));
+        var gone = songs.Where(s => !matched.Contains(s.Id) && (s.IsMissing || (!IsHidden(s) && !fileExists(s.Path)))).ToList();
         // A file that looks unchanged can be another song with the same size and time, renamed to this path.
         foreach (var (file, song) in unchanged)
             if (gone.Any(g => g.Sha256 is not null && SameStamp(g, file)) && getFileId(file.Path) != song.FileId)
@@ -65,7 +67,6 @@ public sealed class Reconciler(
         foreach (var song in gone)
         {
             if (song.IsMissing || result.Updated.Any(u => u.Id == song.Id) || !scope.Contains(song.Path)) continue;
-            if (unreadableFolders.Any(f => LibraryScope.IsUnder(song.Path, f))) continue;
             if (confirmMissing(song)) result.Updated.Add(song with { MissingSinceUtc = nowUtc });
             else result.Unconfirmed.Add(song);
         }

@@ -50,6 +50,50 @@ public sealed class SongListBox : ListBox
         Keyboard.FocusedElement is ListBoxItem container && ItemsControlFromItemContainer(container) == this
             ? ItemContainerGenerator.ItemFromContainer(container) : null;
 
+    /// <summary>Number of songs above a point of the list, where dragged songs would be inserted.</summary>
+    public int InsertionIndex(Point point)
+    {
+        var index = 0;
+        for (var i = 0; i < Items.Count; i++) // songs outside the view have no card
+            if (ItemContainerGenerator.ContainerFromIndex(i) is ListBoxItem card)
+            {
+                if (point.Y < card.TranslatePoint(new Point(), this).Y + card.ActualHeight / 2) return i;
+                index = i + 1;
+            }
+        return index;
+    }
+
+    /// <summary>Height of the gap above the song with this index.</summary>
+    public double GapAt(int index)
+    {
+        var y = ItemContainerGenerator.ContainerFromIndex(index) is ListBoxItem next ? next.TranslatePoint(new Point(), this).Y - 2
+            : index > 0 && ItemContainerGenerator.ContainerFromIndex(index - 1) is ListBoxItem last ? last.TranslatePoint(new Point(0, last.ActualHeight), this).Y + 2
+            : 1;
+        return Math.Clamp(y, 1, Math.Max(1, ActualHeight - 1));
+    }
+
+    private long _lastScroll;
+
+    /// <summary>Scrolls while dragged songs are held near the upper or lower edge.</summary>
+    public void ScrollDuringDrag(Point point)
+    {
+        const double edge = 32, speed = 700; // per second
+        var seconds = Math.Min((Environment.TickCount64 - _lastScroll) / 1000.0, 0.1);
+        _lastScroll = Environment.TickCount64;
+        var direction = point.Y < edge ? -1 : point.Y > ActualHeight - edge ? 1 : 0;
+        if (direction != 0 && FindScrollViewer(this) is { } viewer) viewer.ScrollToVerticalOffset(viewer.VerticalOffset + direction * speed * seconds);
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if ((child as ScrollViewer ?? FindScrollViewer(child)) is { } viewer) return viewer;
+        }
+        return null;
+    }
+
     protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         _dragPossible = false;
