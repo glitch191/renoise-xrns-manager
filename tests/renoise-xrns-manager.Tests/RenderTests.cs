@@ -131,6 +131,70 @@ public sealed class RenderTests : IDisposable
     }
 
     [Fact]
+    public async Task Canceled_song_can_be_retried_during_the_same_run()
+    {
+        var ids = AddSongs("One.xrns", "Two.xrns");
+        _renoise.HoldRender = true;
+        _queue.Add(ids, false);
+        _queue.Start();
+        await TestLibrary.WaitUntil(() => Job(ids[0]).State == RenderState.Rendering, 10);
+        _queue.Cancel(Job(ids[0]).Id);
+        await TestLibrary.WaitUntil(() => Job(ids[1]).State == RenderState.Rendering, 10);
+        Assert.Equal(RenderState.Canceled, Job(ids[0]).State);
+        _queue.Retry([Job(ids[0]).Id]);
+        _renoise.HoldRender = false;
+        await UntilStopped();
+        Assert.All(_queue.Snapshot.Jobs, j => Assert.Equal(RenderState.Done, j.State));
+    }
+
+    [Fact]
+    public async Task Cancel_before_renoise_answers_ends_the_run_without_a_notice()
+    {
+        var ids = AddSongs("One.xrns");
+        _renoise.Frozen = true;
+        _queue.Add(ids, false);
+        _queue.Start();
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        _queue.CancelAll();
+        await UntilStopped();
+        Assert.Equal(RenderState.Canceled, Job(ids[0]).State);
+        Assert.Null(_queue.Snapshot.Notice);
+    }
+
+    [Fact]
+    public async Task Queue_takes_songs_that_are_added_while_a_run_ends()
+    {
+        var ids = AddSongs("One.xrns", "Two.xrns");
+        var added = false;
+        _renoise.BeforeFinish = () =>
+        {
+            if (added) return;
+            added = true;
+            _queue.Add([ids[1]], false);
+            _queue.Start(); // as the button does. The run has not ended yet
+        };
+        _queue.Add([ids[0]], false);
+        _queue.Start();
+        await UntilStopped();
+        Assert.True(added);
+        Assert.All(_queue.Snapshot.Jobs, j => Assert.Equal(RenderState.Done, j.State));
+        Assert.Null(_queue.Snapshot.Notice);
+    }
+
+    [Fact]
+    public async Task Canceled_song_does_not_wait_again_when_the_run_is_interrupted()
+    {
+        var ids = AddSongs("One.xrns", "Two.xrns");
+        _renoise.HoldRender = _renoise.IgnoreCancel = true;
+        _queue.Add(ids, false);
+        _queue.Start();
+        await TestLibrary.WaitUntil(() => Job(ids[0]).State == RenderState.Rendering, 10);
+        _queue.Cancel(Job(ids[0]).Id);
+        _queue.Shutdown();
+        Assert.Equal([RenderState.Canceled, RenderState.Waiting], NewQueue().Snapshot.Jobs.Select(j => j.State));
+    }
+
+    [Fact]
     public async Task Result_is_discarded_when_renoise_cannot_cancel()
     {
         var ids = AddSongs("One.xrns");
@@ -250,6 +314,7 @@ public sealed class RenderTests : IDisposable
         public string FailOn { get; set; } = "Broken";
         public int Starts { get; private set; }
         public Action<string>? BeforeDone { get; set; }
+        public Action? BeforeFinish { get; set; }
 
         public void Start() { Starts++; IsRunning = true; }
 
@@ -269,6 +334,7 @@ public sealed class RenderTests : IDisposable
                 switch (request["command"])
                 {
                     case "finish":
+                        BeforeFinish?.Invoke();
                         Reply(session, "finished", "0", 0, "");
                         session = "";
                         Finished = true;

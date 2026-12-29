@@ -14,6 +14,7 @@ public partial class DetailsView : UserControl
     private MainViewModel? _vm;
     private SongItem? _noteSong;
     private bool _noteDirty, _updating;
+    private int _noteSaves;
 
     public DetailsView()
     {
@@ -154,7 +155,7 @@ public partial class DetailsView : UserControl
     private void UpdateNote(SongItem? song)
     {
         if (song != _noteSong) SaveNote();
-        else if (_noteDirty) return; // keep what is being typed
+        else if (_noteDirty || _noteSaves > 0) return; // keep what is being typed or stored
         _noteSong = song;
         var text = song?.Song.Note ?? "";
         if (NoteBox.Text == text) return;
@@ -173,14 +174,24 @@ public partial class DetailsView : UserControl
 
     private void OnNoteLostFocus(object sender, KeyboardFocusChangedEventArgs e) => SaveNote();
 
-    /// <summary>Stores a pending change now. Called on a timer, when the song changes and when the window closes.</summary>
-    public void SaveNote(bool wait = false)
+    /// <summary>
+    /// Stores a pending change now. Called on a timer, when the song changes and when the window closes. The library
+    /// finishes its changes before the application ends.
+    /// </summary>
+    public async void SaveNote()
     {
         _noteTimer.Stop();
         if (!_noteDirty || _noteSong is null || _vm is null) return;
         _noteDirty = false;
-        var (id, text) = (_noteSong.Id, NoteBox.Text);
-        var task = _vm.Library.UpdateAsync(db => db.SetNote(id, text));
-        if (wait) task.Wait(TimeSpan.FromSeconds(10));
+        var (song, text) = (_noteSong, NoteBox.Text);
+        _noteSaves++;
+        try { await _vm.Library.UpdateAsync(db => db.SetNote(song.Id, text)); }
+        catch when (song == _noteSong)
+        {
+            _noteDirty = true; // the text stays and is stored with the next change
+            throw;
+        }
+        finally { _noteSaves--; }
+        UpdateNote(_vm.Current); // the song may have been left and chosen again in the meantime
     }
 }

@@ -69,6 +69,37 @@ public sealed class LiveUpdateTests : IDisposable
     }
 
     [Fact]
+    public async Task Unavailable_music_folder_gives_an_empty_list_until_it_returns()
+    {
+        await TestLibrary.WaitUntil(() => Find("first.xrns")?.Song.Bpm == 100);
+        var id = _library.Mark("first.xrns");
+        var away = _library.Music + " away";
+        Directory.Move(_library.Music, away);
+        _service.RequestScan();
+        await TestLibrary.WaitUntil(() => _last is { RootExists: false });
+        Assert.Empty(_last!.Songs); // otherwise every song would be shown without its WAV
+        Directory.Move(away, _library.Music);
+        _service.RequestScan();
+        await TestLibrary.WaitUntil(() => Find("first.xrns") is not null);
+        _library.AssertMarked(id, "first.xrns", "first.xrns");
+    }
+
+    [Fact]
+    public async Task Changes_are_stored_in_the_order_in_which_they_were_made()
+    {
+        await TestLibrary.WaitUntil(() => Find("first.xrns")?.Song.Bpm == 100);
+        var id = Find("first.xrns")!.Song.Id;
+        for (var round = 0; round < 10; round++)
+        {
+            await Task.WhenAll(Enumerable.Range(1, 20).Select(i => _service.UpdateAsync(db => db.SetNote(id, $"{round}, {i}"))));
+            Assert.Equal($"{round}, 20", _library.Song("first.xrns").Note);
+        }
+        _ = _service.UpdateAsync(db => { Thread.Sleep(200); db.SetNote(id, "last"); });
+        _service.Dispose(); // closing the application waits for the last change
+        Assert.Equal("last", _library.Song("first.xrns").Note);
+    }
+
+    [Fact]
     public async Task Locked_file_is_listed_and_read_when_released()
     {
         await TestLibrary.WaitUntil(() => Find("first.xrns") is not null);

@@ -21,6 +21,7 @@ public partial class TagManagerView : UserControl
     private static readonly string[] ColorNames = ["Blue gray", "Olive", "Tan", "Rose", "Violet", "Teal", "Sand", "Mauve", "Slate blue", "Gray"];
     private readonly MainViewModel _vm;
     private readonly DialogHost _dialogs;
+    private TagItem? _shown;
 
     public TagManagerView(MainViewModel vm, DialogHost dialogs)
     {
@@ -46,16 +47,21 @@ public partial class TagManagerView : UserControl
 
     private TagItem? Current => (TagsList.SelectedItem as Row)?.Tag;
 
+    private bool _refreshing;
+
     private void Refresh()
     {
-        var selected = Current?.Id;
         var rows = _vm.Tags.Select(t => new Row(t, _vm.AllSongs.Count(s => s.Song.TagIds.Contains(t.Id)))).ToList();
+        if (TagsList.ItemsSource is List<Row> before && before.SequenceEqual(rows)) return;
+        var selected = Current?.Id;
+        _refreshing = true;
         TagsList.ItemsSource = rows;
         TagsList.SelectedItem = rows.FirstOrDefault(r => r.Tag.Id == selected);
+        _refreshing = false;
         ShowEditor();
     }
 
-    private void OnSelected(object sender, SelectionChangedEventArgs e) => ShowEditor();
+    private void OnSelected(object sender, SelectionChangedEventArgs e) { if (!_refreshing) ShowEditor(); }
 
     private void ShowEditor()
     {
@@ -63,9 +69,14 @@ public partial class TagManagerView : UserControl
         Editor.Visibility = tag is null ? Visibility.Collapsed : Visibility.Visible;
         Hint.Visibility = tag is null ? Visibility.Visible : Visibility.Collapsed;
         Hint.Text = _vm.Tags.Count == 0 ? "There is no tag yet. Select songs in the main view and press T to add one." : "Select a tag to change it.";
-        if (tag is null) return;
-        NameBox.Text = tag.Name;
-        MergeBox.ItemsSource = _vm.Tags.Where(t => t.Id != tag.Id).ToList();
+        if (tag is null) { _shown = null; return; }
+        // Keep what is being typed or chosen when something else changed in the library.
+        if (tag.Id != _shown?.Id || tag.Name != _shown.Name) NameBox.Text = tag.Name;
+        var target = tag.Id == _shown?.Id ? (MergeBox.SelectedItem as TagItem)?.Id : null;
+        var targets = _vm.Tags.Where(t => t.Id != tag.Id).ToList();
+        MergeBox.ItemsSource = targets;
+        MergeBox.SelectedItem = targets.FirstOrDefault(t => t.Id == target);
+        _shown = tag;
         MergeBox.IsEnabled = MergeButton.IsEnabled = _vm.Tags.Count > 1;
     }
 

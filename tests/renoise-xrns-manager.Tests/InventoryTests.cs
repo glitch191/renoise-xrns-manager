@@ -27,6 +27,18 @@ public sealed class InventoryTests : IDisposable
     }
 
     [Fact]
+    public void Folder_of_a_song_follows_a_change_of_the_music_folder()
+    {
+        _library.AddSong(@"Sub\Deep\one.xrns");
+        _library.Sync();
+        var entry = new SongEntry(_library.Song(@"Sub\Deep\one.xrns"), null);
+        var item = new Views.SongItem(entry, _library.Music, [], "To sort");
+        Assert.Equal(@"Sub\Deep", item.Folder);
+        item.Update(entry, _library.File("Sub"), [], "To sort", false);
+        Assert.Equal("Deep", item.Folder);
+    }
+
+    [Fact]
     public void Exclusion_with_a_separator_is_relative_to_the_music_folder()
     {
         var scope = new LibraryScope(_library.Music, ["Sub/Old", " "]);

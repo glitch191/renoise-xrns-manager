@@ -178,7 +178,7 @@ public sealed class MainViewModel : Observable
         var tags = snapshot.Tags.Select(t => new TagItem(t.Id, t.Name, t.Color)).ToList();
         if (!tags.SequenceEqual(Tags)) { Tags = tags; Raise(nameof(Tags)); }
         var tagById = Tags.ToDictionary(t => t.Id);
-        Statuses = snapshot.Statuses;
+        if (!snapshot.Statuses.SequenceEqual(Statuses)) Statuses = snapshot.Statuses; // an open list of statuses stays open
         var statusNames = Statuses.ToDictionary(s => s.Id, s => s.Name);
         var open = snapshot.Candidates.Select(c => c.SongId).ToHashSet();
 
@@ -351,12 +351,7 @@ public sealed class MainViewModel : Observable
         var before = songs.ToDictionary(s => s.Id, s => s.Song.TagIds);
         if (before.Count == 0) return;
         _undo.Push(new UndoStep($"tags of {Describe(songs)}", null, before));
-        await Library.UpdateAsync(db =>
-        {
-            var tag = getTag(db);
-            KeepForUndo(db.SetSongTags(before.ToDictionary(p => p.Key, p =>
-                (IReadOnlyList<long>)(add ? [.. p.Value.Where(t => t != tag), tag] : [.. p.Value.Where(t => t != tag)]))));
-        });
+        await Library.UpdateAsync(db => KeepForUndo(db.ChangeSongTag(before.Keys, getTag(db), add)));
     }
 
     private void KeepForUndo(IReadOnlyList<Tag> removed)
@@ -417,8 +412,8 @@ public sealed class MainViewModel : Observable
         {
             var finished = QueueState.Jobs.Where(j => _runJobs.Contains(j.Id)).ToList();
             _runJobs.Clear();
-            var parts = finished.Where(j => !j.IsOpen).GroupBy(j => j.State).OrderBy(g => g.Key).Select(g => $"{g.Count()} {g.Key.ToString().ToLowerInvariant()}");
-            Message = QueueState.Notice ?? "WAV generation finished: " + string.Join(", ", parts) + ".";
+            var parts = finished.Where(j => !j.IsOpen).GroupBy(j => j.State).OrderBy(g => g.Key).Select(g => $"{g.Count()} {g.Key.ToString().ToLowerInvariant()}").ToList();
+            if (QueueState.Notice is not null || parts.Count > 0) Message = QueueState.Notice ?? "WAV generation finished: " + string.Join(", ", parts) + ".";
         }
         UpdateQueueItems();
         Raise(nameof(QueueLabel));

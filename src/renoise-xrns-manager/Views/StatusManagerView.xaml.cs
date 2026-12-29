@@ -31,6 +31,7 @@ public partial class StatusManagerView : UserControl
     private readonly MainViewModel _vm;
     private readonly DialogHost _dialogs;
     private SongStatus? _shown;
+    private bool _refreshing;
 
     public StatusManagerView(MainViewModel vm, DialogHost dialogs)
     {
@@ -66,12 +67,14 @@ public partial class StatusManagerView : UserControl
         AddButton.ToolTip = $"At most {Database.MaxStatuses} statuses, one for each digit key";
         if (StatusList.ItemsSource is List<Row> before && before.SequenceEqual(rows)) return;
         var selected = Current?.Id;
+        _refreshing = true;
         StatusList.ItemsSource = rows;
         StatusList.SelectedItem = rows.FirstOrDefault(r => r.Status.Id == selected);
+        _refreshing = false;
         ShowEditor();
     }
 
-    private void OnSelected(object sender, SelectionChangedEventArgs e) => ShowEditor();
+    private void OnSelected(object sender, SelectionChangedEventArgs e) { if (!_refreshing) ShowEditor(); }
 
     private void ShowEditor()
     {

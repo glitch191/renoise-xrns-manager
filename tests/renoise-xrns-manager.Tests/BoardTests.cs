@@ -81,6 +81,7 @@ public sealed class BoardTests : IDisposable
             await CheckGhostAsync(window);
             await CheckStatusesAsync(window, vm);
 
+            await CheckTagsAsync(vm);
             await CheckSearchAndProgressAsync(window, vm);
 
             // Choosing another song ends the one that is playing.
@@ -188,6 +189,29 @@ public sealed class BoardTests : IDisposable
         Assert.Equal("Status: any", vm.StatusFilterLabel);
         Assert.Equal("Draft", vm.AllSongs.Single(s => s.Name == "Song 1").StatusLabel);
         await DropAsync(vm, ["Song 1"], Column(window, SongStatus.Release), new Point(80, 60));
+    }
+
+    private static async Task CheckTagsAsync(MainViewModel vm)
+    {
+        // Two tags in quick succession, before the first one is shown.
+        SongItem Song() => vm.AllSongs.Single(s => s.Name == "Song 4");
+        await Task.WhenAll(vm.AddTagAsync([Song()], "First"), vm.AddTagAsync([Song()], "Second"));
+        await Until(() => Song().Tags.Count > 0);
+        Assert.Equal(["First", "Second"], Song().Tags.Select(t => t.Name));
+
+        // What is being typed stays when something else changes in the library.
+        var manager = new TagManagerView(vm, new DialogHost(new System.Windows.Controls.Grid()));
+        manager.TagsList.SelectedIndex = 0;
+        manager.NameBox.Text = "Firs";
+        manager.MergeBox.SelectedIndex = 0;
+        await vm.Library.UpdateAsync(db => db.SetNote(Song().Id, "changed"));
+        await Until(() => Song().Song.Note == "changed");
+        Assert.Equal(("Firs", 0), (manager.NameBox.Text, manager.MergeBox.SelectedIndex));
+        await vm.AddTagAsync([vm.AllSongs.Single(s => s.Name == "Song 3")], "Second");
+        await Until(() => ((TagManagerView.Row)manager.TagsList.Items[1]).Count == 2);
+        Assert.Equal(("Firs", 0), (manager.NameBox.Text, manager.MergeBox.SelectedIndex));
+        await vm.Library.UpdateAsync(db => db.RenameTag(Song().Tags[0].Id, "Primary"));
+        await Until(() => manager.NameBox.Text == "Primary");
     }
 
     private static async Task CheckSearchAndProgressAsync(MainWindow window, MainViewModel vm)

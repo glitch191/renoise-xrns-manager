@@ -102,7 +102,10 @@ public sealed class RenderQueue
     {
         lock (_gate)
             foreach (var job in _jobs.Where(j => !j.IsOpen && ids.Contains(j.Id)).ToList())
+            {
+                _cancelRequested.Remove(job.Id);
                 Store(job with { State = RenderState.Waiting, Message = "", Progress = null, StartedUtc = null });
+            }
         Changed?.Invoke();
     }
 
@@ -164,6 +167,18 @@ public sealed class RenderQueue
         Changed?.Invoke();
     }
 
+    /// <summary>Returns false when the user canceled the song just before.</summary>
+    private bool Begin(long id)
+    {
+        lock (_gate)
+        {
+            if (_jobs.Find(j => j.Id == id) is not { State: RenderState.Waiting } job) return false;
+            Store(job with { State = RenderState.Loading, StartedUtc = DateTime.UtcNow });
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
     private bool IsCancelRequested(long id) { lock (_gate) return _cancelRequested.Contains(id); }
     private bool IsQuitting { get { lock (_gate) return _quitting; } }
 
@@ -172,7 +187,11 @@ public sealed class RenderQueue
     // Generation
 
     /// <summary>Ends the run and leaves the waiting songs in the queue.</summary>
-    private sealed class QueueStoppedException(string? notice) : Exception(notice);
+    private sealed class QueueStoppedException(string? notice) : Exception
+    {
+        /// <summary>Null when there is nothing to tell. Message always has a text.</summary>
+        public string? Notice => notice;
+    }
 
     private async Task RunAsync()
     {
@@ -193,7 +212,7 @@ public sealed class RenderQueue
                 if (!IsQuitting) bridge.RemoveFiles();
             }
         }
-        catch (QueueStoppedException e) { notice = e.Message; }
+        catch (QueueStoppedException e) { notice = e.Notice; }
         catch (Exception e)
         {
             Log.Error("Generating WAV files", e);
@@ -201,9 +220,13 @@ public sealed class RenderQueue
         }
         lock (_gate)
         {
-            foreach (var job in _jobs.Where(j => j.IsActive).ToList()) Store(job with { State = RenderState.Waiting, Message = "", Progress = null, StartedUtc = null });
+            foreach (var job in _jobs.Where(j => j.IsActive).ToList())
+                Store(job with { State = _cancelRequested.Contains(job.Id) ? RenderState.Canceled : RenderState.Waiting, Message = "", Progress = null, StartedUtc = null });
             _cancelRequested.Clear();
-            (_running, _activity, _notice) = (false, "", string.IsNullOrEmpty(notice) ? null : notice);
+            (_activity, _notice) = ("", notice);
+            // Songs that were added while the tool put back the first song.
+            _running = notice is null && !_quitting && _jobs.Any(j => j.State == RenderState.Waiting);
+            if (_running) _run = Task.Run(RunAsync);
         }
         Changed?.Invoke();
     }
@@ -296,7 +319,7 @@ public sealed class RenderQueue
             return;
         }
 
-        Update(job.Id, j => j with { State = RenderState.Loading, StartedUtc = DateTime.UtcNow });
+        if (!Begin(job.Id)) return;
         SetActivity("Generating");
         string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
         link.Send("render", job.Id, ("name", Path.GetFileNameWithoutExtension(song.Path)), ("sample_rate", Number(_settings.RenderSampleRate)), ("bit_depth", Number(_settings.RenderBitDepth)),
@@ -321,7 +344,8 @@ public sealed class RenderQueue
             {
                 if (link.Silence.TotalSeconds > 3 && !_host.IsRunning)
                 {
-                    End(job.Id, RenderState.Failed, "Renoise was closed before the end of this render.");
+                    if (IsCancelRequested(job.Id)) End(job.Id, RenderState.Canceled);
+                    else End(job.Id, RenderState.Failed, "Renoise was closed before the end of this render.");
                     TryDelete(output);
                     throw new QueueStoppedException("Renoise was closed. Press Start to continue with the waiting songs.");
                 }

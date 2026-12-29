@@ -65,14 +65,15 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
     public void Update(SongEntry entry, string root, IReadOnlyList<TagItem> tags, string statusLabel, bool needsMatch)
     {
         // Lists inside records are compared by reference, so they are compared separately.
-        var same = Entry.Song with { TagIds = entry.Song.TagIds } == entry.Song && Equals(Entry.Wav, entry.Wav)
+        var folder = RelativeFolder(root, entry.Song.Path);
+        var same = Folder == folder && Entry.Song with { TagIds = entry.Song.TagIds } == entry.Song && Equals(Entry.Wav, entry.Wav)
             && Tags.SequenceEqual(tags) && StatusLabel == statusLabel && NeedsMatch == needsMatch;
         Entry = entry;
         if (same) return;
         Tags = tags;
         StatusLabel = statusLabel;
         NeedsMatch = needsMatch;
-        Folder = RelativeFolder(root, entry.Song.Path);
+        Folder = folder;
         Raise(""); // every property
     }
 
