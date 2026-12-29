@@ -227,21 +227,21 @@
           </Grid.ColumnDefinitions>
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <v:WaveformView x:Name="WaveformArea" Grid.Column="3" Height="40" Margin="8,4,8,0"/>
-          <Button x:Name="PlayButton" Grid.Row="1" Width="76" Padding="0" Click="OnPlayClick" ToolTip="Play or pause the selected song (Space)">
+          <Button x:Name="PlayButton" Grid.RowSpan="2" VerticalAlignment="Center" Width="76" Padding="0" Click="OnPlayClick" ToolTip="Play or pause the selected song (Space)">
             <StackPanel Orientation="Horizontal">
               <TextBlock x:Name="PlayIcon" Text="&#xE768;" FontFamily="{StaticResource IconFont}" FontSize="13" VerticalAlignment="Center" Margin="0,1,6,0"/>
               <TextBlock x:Name="PlayText" Text="Play"/>
             </StackPanel>
           </Button>
-          <TextBlock x:Name="PlayingName" Grid.Row="1" Grid.Column="1" Text="{Binding Playing.Name, FallbackValue='Nothing playing', TargetNullValue='Nothing playing'}" ToolTip="{Binding Playing.Name}" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="PlayingName" Grid.RowSpan="2" Grid.Column="1" Text="{Binding Playing.Name, FallbackValue='Nothing playing', TargetNullValue='Nothing playing'}" ToolTip="{Binding Playing.Name}" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
           <TextBlock x:Name="PositionText" Grid.Row="1" Grid.Column="2" Text="0:00" MinWidth="44" TextAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
           <Slider x:Name="PositionSlider" Grid.Row="1" Grid.Column="3" Margin="8,0" Maximum="1" IsEnabled="False" SmallChange="5" LargeChange="10" AutomationProperties.Name="Playback position"/>
           <TextBlock x:Name="DurationText" Grid.Row="1" Grid.Column="4" Text="0:00" MinWidth="44" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
-          <StackPanel Grid.Row="1" Grid.Column="5" Orientation="Horizontal" Margin="12,0">
+          <StackPanel Grid.RowSpan="2" Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0">
             <TextBlock Text="Volume" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
             <Slider x:Name="VolumeSlider" Width="100" Maximum="1" SmallChange="0.05" LargeChange="0.1" ValueChanged="OnVolumeChanged" AutomationProperties.Name="Volume"/>
           </StackPanel>
-          <CheckBox x:Name="AutoPlayBox" Grid.Row="1" Grid.Column="6" Content="Play while browsing" Click="OnAutoPlayClick" ToolTip="Start playback whenever another song is selected"/>
+          <CheckBox x:Name="AutoPlayBox" Grid.RowSpan="2" VerticalAlignment="Center" Grid.Column="6" Content="Play while browsing" Click="OnAutoPlayClick" ToolTip="Start playback whenever another song is selected"/>
         </Grid>
       </Border>
 

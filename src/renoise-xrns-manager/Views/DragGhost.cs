@@ -86,13 +86,17 @@ public sealed class DragGhost : IDisposable
     private void Place() => (_place.X, _place.Y) = (_spring.Position.X, _spring.Position.Y);
 
     /// <summary>A copy of the pixels, because the list may reuse or change the card during the drag.</summary>
-    private static BitmapSource Picture(FrameworkElement source)
+    internal static BitmapSource Picture(FrameworkElement source)
     {
         var size = new Size(source.ActualWidth, source.ActualHeight);
         var screen = source.PointToScreen(new Point(size.Width, size.Height)) - source.PointToScreen(new Point());
         var drawing = new DrawingVisual();
         using (var context = drawing.RenderOpen())
-            context.DrawRectangle(new VisualBrush(source) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(size) }, null, new Rect(size));
+        {
+            // The brush sees the card at its place in the list.
+            var place = new Rect((Point)VisualTreeHelper.GetOffset(source), size);
+            context.DrawRectangle(new VisualBrush(source) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = place }, null, new Rect(size));
+        }
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(screen.X), (int)Math.Ceiling(screen.Y), 96 * screen.X / size.Width, 96 * screen.Y / size.Height, PixelFormats.Pbgra32);
         bitmap.Render(drawing);
         bitmap.Freeze();

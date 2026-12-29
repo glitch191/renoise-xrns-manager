@@ -30,6 +30,7 @@ public sealed class Database
             CheckIntegrity(connection);
             Execute(connection, "PRAGMA journal_mode=WAL");
             Migrate(connection);
+            RemoveUnusedTags(connection);
         }
         catch (SqliteException e) when (e.SqliteErrorCode is 11 or 26) // SQLITE_CORRUPT, SQLITE_NOTADB
         {
@@ -233,6 +234,7 @@ public sealed class Database
     {
         foreach (var id in ids)
             Execute(connection, "DELETE FROM songs WHERE id=$id AND missing_since_utc IS NOT NULL", ("$id", id));
+        RemoveUnusedTags(connection);
     });
 
     // Matches
@@ -308,8 +310,47 @@ public sealed class Database
         return id;
     }
 
-    /// <summary>Replaces the tags of each song. Tags that no longer exist are skipped.</summary>
-    public void SetSongTags(IReadOnlyDictionary<long, IReadOnlyList<long>> tagsBySong) => InTransaction(connection =>
+    /// <summary>
+    /// Replaces the tags of each song, then removes the tags that no song uses anymore and returns them. Tags that no
+    /// longer exist are skipped, except those in <paramref name="removedEarlier"/>: they are created again.
+    /// </summary>
+    public IReadOnlyList<Tag> SetSongTags(IReadOnlyDictionary<long, IReadOnlyList<long>> tagsBySong, IReadOnlyDictionary<long, Tag>? removedEarlier = null)
+    {
+        IReadOnlyList<Tag> removed = [];
+        InTransaction(connection =>
+        {
+            if (removedEarlier is not null) tagsBySong = RestoreTags(connection, tagsBySong, removedEarlier);
+            ReplaceSongTags(connection, tagsBySong);
+            removed = RemoveUnusedTags(connection);
+        });
+        return removed;
+    }
+
+    /// <summary>Returns the same tags by song, with new ids where a tag of the same name was created in the meantime.</summary>
+    private static Dictionary<long, IReadOnlyList<long>> RestoreTags(SqliteConnection connection, IReadOnlyDictionary<long, IReadOnlyList<long>> tagsBySong, IReadOnlyDictionary<long, Tag> removedEarlier)
+    {
+        var ids = new Dictionary<long, long>();
+        foreach (var id in tagsBySong.Values.SelectMany(t => t).Distinct())
+        {
+            ids[id] = id;
+            if (!removedEarlier.TryGetValue(id, out var tag) || Command(connection, "SELECT 1 FROM tags WHERE id=$id", ("$id", id)).ExecuteScalar() is not null) continue;
+            Execute(connection, "INSERT INTO tags (id, name, name_key, color) VALUES ($id, $name, $key, $color) ON CONFLICT DO NOTHING",
+                ("$id", id), ("$name", tag.Name), ("$key", TagKey(tag.Name)), ("$color", tag.Color));
+            ids[id] = (long)Command(connection, "SELECT id FROM tags WHERE name_key=$key", ("$key", TagKey(tag.Name))).ExecuteScalar()!;
+        }
+        return tagsBySong.ToDictionary(p => p.Key, p => (IReadOnlyList<long>)[.. p.Value.Select(t => ids[t]).Distinct()]);
+    }
+
+    /// <summary>Missing songs and songs of another music folder still count, so their tags stay.</summary>
+    private static List<Tag> RemoveUnusedTags(SqliteConnection connection)
+    {
+        using var reader = Command(connection, "DELETE FROM tags WHERE NOT EXISTS (SELECT 1 FROM song_tags WHERE tag_id=tags.id) RETURNING id, name, color").ExecuteReader();
+        var removed = new List<Tag>();
+        while (reader.Read()) removed.Add(new Tag(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2)));
+        return removed;
+    }
+
+    private static void ReplaceSongTags(SqliteConnection connection, IReadOnlyDictionary<long, IReadOnlyList<long>> tagsBySong)
     {
         foreach (var (songId, tagIds) in tagsBySong)
         {
@@ -320,7 +361,7 @@ public sealed class Database
                     SELECT songs.id, tags.id FROM songs, tags WHERE songs.id=$song AND tags.id=$tag
                     """, ("$song", songId), ("$tag", tagId));
         }
-    });
+    }
 
     /// <summary>Renames a tag. Returns the id of the other tag when the name is already used; nothing is changed then.</summary>
     public long? RenameTag(long id, string name)

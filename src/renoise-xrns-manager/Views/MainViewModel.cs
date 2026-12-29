@@ -14,6 +14,8 @@ public sealed class MainViewModel : Observable
 
     private readonly AppPaths _paths;
     private readonly Stack<UndoStep> _undo = new();
+    /// <summary>Tags that disappeared with their last song. Undo brings them back.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, Tag> _unusedTags = new();
     private readonly Dictionary<long, SongItem> _songs = [];
     private LibrarySnapshot? _snapshot;
     private SongFilter _filter = new();
@@ -324,9 +326,14 @@ public sealed class MainViewModel : Observable
         await Library.UpdateAsync(db =>
         {
             var tag = getTag(db);
-            db.SetSongTags(before.ToDictionary(p => p.Key, p =>
-                (IReadOnlyList<long>)(add ? [.. p.Value.Where(t => t != tag), tag] : [.. p.Value.Where(t => t != tag)])));
+            KeepForUndo(db.SetSongTags(before.ToDictionary(p => p.Key, p =>
+                (IReadOnlyList<long>)(add ? [.. p.Value.Where(t => t != tag), tag] : [.. p.Value.Where(t => t != tag)]))));
         });
+    }
+
+    private void KeepForUndo(IReadOnlyList<Tag> removed)
+    {
+        foreach (var tag in removed) _unusedTags[tag.Id] = tag;
     }
 
     /// <summary>Returns the songs that were restored.</summary>
@@ -336,7 +343,7 @@ public sealed class MainViewModel : Observable
         await Library.UpdateAsync(db =>
         {
             if (step.Statuses is not null) db.SetStatus(step.Statuses);
-            if (step.Tags is not null) db.SetSongTags(step.Tags);
+            if (step.Tags is not null) KeepForUndo(db.SetSongTags(step.Tags, _unusedTags));
         });
         Message = "Undone: " + step.Description + ".";
         return [.. (step.Statuses?.Keys ?? step.Tags!.Keys)];
@@ -414,7 +421,8 @@ public sealed class MainViewModel : Observable
     public SongItem? Playing => _playing;
     public PlayerState PlayerState => Player.State;
 
-    public void Play(SongItem song)
+    /// <param name="start">Where to start, from 0 (beginning) to 1 (end).</param>
+    public void Play(SongItem song, double start = 0)
     {
         if (song.Entry.Wav is not { } wav)
         {
@@ -422,7 +430,7 @@ public sealed class MainViewModel : Observable
             return;
         }
         SetPlaying(song);
-        _ = Player.PlayAsync(wav.Path);
+        _ = Player.PlayAsync(wav.Path, start);
     }
 
     /// <summary>Space: plays the selected song, or pauses and resumes it when it is already the loaded one.</summary>

@@ -83,8 +83,32 @@ public sealed class BoardTests : IDisposable
             await Until(() => waveform.HasWaveform);
             Assert.Equal(slider.ActualWidth, waveform.ActualWidth, 0.5);
             Assert.Equal(slider.TranslatePoint(new Point(), window).X, waveform.TranslatePoint(new Point(), window).X, 0.5);
-            vm.Play(song);
+
+            // A press and a release on the waveform choose a place. The mouse itself is not moved.
+            var chosen = new List<double?>();
+            waveform.Chosen += chosen.Add;
+            foreach (var kind in new[] { UIElement.MouseLeftButtonDownEvent, UIElement.MouseLeftButtonUpEvent })
+                waveform.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left) { RoutedEvent = kind });
+            Assert.NotNull(Assert.Single(chosen));
+            Assert.Equal(0.5, waveform.ProgressAt(waveform.ActualWidth / 2), 0.001);
+            await Until(() => vm.Playing is null || player.State == PlayerState.Playing);
+            await player.StopAsync();
+            await Until(() => vm.Playing is null);
+
+            // It starts the selected song there, or moves the one that is playing.
+            window.OnWaveformChosen(0.5);
             Assert.Equal(song, vm.Playing);
+            await Until(() => player.State == PlayerState.Playing || vm.HasMessage);
+            if (player.State == PlayerState.Playing) // computers without an audio device cannot play
+            {
+                Assert.InRange(player.Position.TotalSeconds, 14.9, 16);
+                window.OnWaveformPointing(0.9);
+                window.OnWaveformPointing(0.8);
+                Assert.InRange(player.Position.TotalSeconds, 14.9, 17); // only the release moves it
+                window.OnWaveformChosen(0.8);
+                await Until(() => player.Position.TotalSeconds > 20);
+                Assert.InRange(player.Position.TotalSeconds, 23.8, 25);
+            }
             vm.SetSelection([vm.AllSongs.Single(s => s.Name == "Song 0")]);
             await Until(() => vm.Playing is null && !waveform.HasWaveform); // Song 0 has no WAV
             window.Close();
@@ -110,7 +134,20 @@ public sealed class BoardTests : IDisposable
 
     private static async Task CheckGhostAsync(MainWindow window)
     {
-        var card = Descendants(Lists(window)[^1]).OfType<System.Windows.Controls.ListBoxItem>().First();
+        var cards = Descendants(Lists(window)[^1]).OfType<System.Windows.Controls.ListBoxItem>().ToList();
+        Assert.Equal(3, cards.Count);
+        foreach (var each in cards)
+        {
+            // The picture shows the whole card, wherever the card is in its list.
+            var picture = DragGhost.Picture(each);
+            foreach (var (x, y) in new[] { (0.5, 0.05), (0.5, 0.5), (0.5, 0.95), (0.05, 0.5), (0.95, 0.5) })
+            {
+                var pixel = new byte[4];
+                picture.CopyPixels(new Int32Rect((int)(x * picture.PixelWidth), (int)(y * picture.PixelHeight), 1, 1), pixel, 4, 0);
+                Assert.Equal(255, pixel[3]);
+            }
+        }
+        var card = cards[^1];
         var pointer = card.PointToScreen(new Point(20, 10));
         var layer = (System.Windows.Controls.Canvas)window.FindName("DragLayer");
         var start = card.TranslatePoint(new Point(), layer);

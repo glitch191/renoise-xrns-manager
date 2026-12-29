@@ -55,6 +55,8 @@ public partial class MainWindow : Window
         _positionTimer.Tick += (_, _) => UpdatePosition();
         PositionSlider.ValueChanged += OnPositionChanged;
         vm.SelectionUpdated += UpdateWaveform;
+        WaveformArea.Pointing += OnWaveformPointing;
+        WaveformArea.Chosen += OnWaveformChosen;
         PositionSlider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _draggingSlider = true));
         PositionSlider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => { _draggingSlider = false; Seek(); }));
         MainArea.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnAnyClick));
@@ -719,10 +721,37 @@ public partial class MainWindow : Window
         if (_draggingSlider) return;
         var position = _vm.Player.Position;
         _updatingSlider = true;
-        PositionSlider.Value = position.TotalSeconds;
+        PositionSlider.Value = WholePixels(position.TotalSeconds);
         _updatingSlider = false;
         WaveformArea.SetProgress(PositionSlider.Value / PositionSlider.Maximum);
         SetPositionText(position);
+    }
+
+    /// <summary>
+    /// Rounds a position so the handle moves by whole screen pixels. Between two pixels its edges are rounded
+    /// separately, and it seems to change its width.
+    /// </summary>
+    private double WholePixels(double seconds)
+    {
+        const double handle = 12;
+        var zoom = ((ScaleTransform)FindResource("UiScale")).ScaleX * VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var pixels = (PositionSlider.ActualWidth - handle) * zoom;
+        return pixels < 1 ? seconds : Math.Round(seconds / PositionSlider.Maximum * pixels) / pixels * PositionSlider.Maximum;
+    }
+
+    internal void OnWaveformPointing(double progress)
+    {
+        if (_vm.PlayerState == PlayerState.Stopped) { WaveformArea.SetProgress(progress); return; }
+        _draggingSlider = true;
+        PositionSlider.Value = progress * PositionSlider.Maximum;
+    }
+
+    internal void OnWaveformChosen(double? progress)
+    {
+        _draggingSlider = false;
+        if (progress is not { } chosen) UpdatePosition();
+        else if (_vm.PlayerState != PlayerState.Stopped) Seek();
+        else if (_vm.Current is { } song) _vm.Play(song, chosen); // the waveform of the selected song
     }
 
     private void SetPositionText(TimeSpan position)

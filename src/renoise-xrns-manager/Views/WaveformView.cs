@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using RenoiseXrnsManager.Audio;
 
@@ -16,12 +17,14 @@ public sealed class WaveformView : FrameworkElement
     private string? _file;
     private DateTime _modified;
     private CancellationTokenSource? _loading;
+    private bool _released;
 
-    public WaveformView()
-    {
-        IsHitTestVisible = false;
-        SnapsToDevicePixels = true;
-    }
+    public WaveformView() => SnapsToDevicePixels = true;
+
+    /// <summary>The user points at a place, from 0 to 1. Raised while the button is down.</summary>
+    public event Action<double>? Pointing;
+    /// <summary>The place where the button was released, or null when the action was interrupted.</summary>
+    public event Action<double?>? Chosen;
 
     /// <summary>Shows a file, or nothing. Does no work when it is already shown and unchanged.</summary>
     public async void Show(string? file, DateTime modified)
@@ -55,8 +58,45 @@ public sealed class WaveformView : FrameworkElement
         if (_waveform is not null) InvalidateVisual();
     }
 
+    private double ProgressAt(MouseEventArgs e) => ProgressAt(e.GetPosition(this).X);
+
+    internal double ProgressAt(double x) =>
+        Math.Clamp((x - HalfThumb) / Math.Max(1, ActualWidth - 2 * HalfThumb), 0, 1);
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (_waveform is null || !CaptureMouse()) return;
+        e.Handled = true;
+        Pointing?.Invoke(ProgressAt(e));
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (IsMouseCaptured) Pointing?.Invoke(ProgressAt(e));
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        if (!IsMouseCaptured) return;
+        e.Handled = true;
+        _released = true;
+        ReleaseMouseCapture();
+        Chosen?.Invoke(ProgressAt(e));
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (!_released) Chosen?.Invoke(null);
+        _released = false;
+    }
+
     private void SetWaveform(Waveform? waveform)
     {
+        if (IsMouseCaptured) ReleaseMouseCapture(); // the pointed place belongs to the previous WAV
         (_waveform, _shape) = (waveform, null);
         InvalidateVisual();
     }
@@ -64,6 +104,7 @@ public sealed class WaveformView : FrameworkElement
     protected override void OnRender(DrawingContext context)
     {
         if (_waveform is null || ActualWidth < 1 || ActualHeight < 1) return;
+        context.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize)); // clicks between the lines count too
         if (_shape is null || _shapeSize != RenderSize) (_shape, _shapeSize) = (CreateShape(_waveform, RenderSize), RenderSize);
         context.DrawGeometry((Brush)FindResource("ControlBorderBrush"), null, _shape);
         if (_progress <= 0) return;

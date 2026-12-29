@@ -43,6 +43,43 @@ public sealed class DatabaseTests : IDisposable
     }
 
     [Fact]
+    public void Tags_disappear_with_their_last_song_and_undo_brings_them_back()
+    {
+        foreach (var name in new[] { "a", "b" }) _library.AddSong(name + ".xrns");
+        _library.Sync();
+        long a = _library.Song("a.xrns").Id, b = _library.Song("b.xrns").Id;
+        long x = Db.GetOrCreateTag("x"), y = Db.GetOrCreateTag("y");
+        Assert.Empty(Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [x, y], [b] = [x] }));
+        Db.SetTagColor(y, 7);
+
+        Assert.Empty(Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [b] = [] })); // still on the other song
+        var removed = Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [x] });
+        Assert.Equal([new Tag(y, "y", 7)], removed);
+        Assert.Equal(["x"], Db.GetTags().Select(t => t.Name));
+
+        var earlier = removed.ToDictionary(t => t.Id);
+        Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [x, y] }, earlier);
+        Assert.Equal(new Tag(y, "y", 7), Db.GetTags().Single(t => t.Name == "y"));
+
+        // The same name was typed again before the undo, so the new tag is used.
+        Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [x] });
+        var again = Db.GetOrCreateTag("Y");
+        Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [b] = [again] });
+        Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [x, y] }, earlier);
+        Assert.Equal([x, again], _library.Song("a.xrns").TagIds.Order());
+
+        // A missing song keeps its tags until it is deleted from the library.
+        Db.SetSongTags(new Dictionary<long, IReadOnlyList<long>> { [a] = [x] });
+        File.Delete(_library.File("b.xrns"));
+        _library.Sync();
+        Assert.Equal(2, new Database(Db.FilePath).GetTags().Count);
+        Db.DeleteMissingSongs([b]);
+        Assert.Equal(["x"], Db.GetTags().Select(t => t.Name));
+        Db.GetOrCreateTag("left over by an older version");
+        Assert.Equal(["x"], new Database(Db.FilePath).GetTags().Select(t => t.Name));
+    }
+
+    [Fact]
     public void Only_missing_songs_can_be_deleted()
     {
         _library.AddSong("a.xrns");
@@ -59,7 +96,9 @@ public sealed class DatabaseTests : IDisposable
     [Fact]
     public void Backup_is_daily_consistent_and_limited_to_ten()
     {
-        Db.GetOrCreateTag("kept");
+        _library.AddSong("a.xrns");
+        _library.Sync();
+        _library.Mark("a.xrns", "kept");
         for (var day = 1; day <= 12; day++) Db.BackupIfDue(_library.Paths.BackupDir, new DateTime(2024, 1, day));
         var first = File.GetLastWriteTimeUtc(Path.Combine(_library.Paths.BackupDir, "library-2024-01-12.db"));
         Db.BackupIfDue(_library.Paths.BackupDir, new DateTime(2024, 1, 12));

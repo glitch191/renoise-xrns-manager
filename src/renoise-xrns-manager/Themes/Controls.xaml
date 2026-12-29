@@ -250,6 +250,8 @@
   <!-- Slider -->
   <Style TargetType="Slider">
     <Setter Property="Height" Value="32"/>
+    <!-- Rounded layout units are not whole pixels at every zoom, so the handle would change its width while it moves. -->
+    <Setter Property="UseLayoutRounding" Value="False"/>
     <Setter Property="IsMoveToPointEnabled" Value="True"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual}"/>
     <Setter Property="Template">

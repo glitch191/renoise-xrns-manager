@@ -55,7 +55,8 @@ public sealed class AudioPlayer : IDisposable
     private static TimeSpan Clock(WasapiPlayer output) =>
         TimeSpan.FromSeconds((double)output.GetPosition() / output.OutputWaveFormat.AverageBytesPerSecond);
 
-    public Task PlayAsync(string file)
+    /// <param name="start">Where to start, from 0 (beginning) to 1 (end).</param>
+    public Task PlayAsync(string file, double start = 0)
     {
         var request = Interlocked.Increment(ref _request);
         return RunAsync(() =>
@@ -66,12 +67,14 @@ public sealed class AudioPlayer : IDisposable
             {
                 _source = new WavSampleSource(file);
                 Duration = _source.Duration;
+                var position = Duration * Math.Clamp(start, 0, 1);
+                if (start > 0) _source.Seek(position);
                 _volumeProvider = new VolumeSampleProvider(_source) { Volume = _volume * _volume };
                 var output = new WasapiPlayerBuilder().WithSharedMode().WithEventSync().WithLatency(100).Build();
                 _output = output;
                 output.PlaybackStopped += (_, e) => OnStopped(output, e.Exception);
                 output.Init(new SampleToWaveProvider(_volumeProvider));
-                _offset = TimeSpan.Zero;
+                _offset = position;
                 output.Play();
                 File = file;
                 SetState(PlayerState.Playing);
