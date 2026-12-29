@@ -62,6 +62,7 @@ public sealed class BoardTests : IDisposable
             var renoise = new RenoiseHost(settings);
             var vm = new MainViewModel(_library.Paths, settings, service, player, new RenderQueue(_library.Database, settings, renoise, Path.Combine(_library.Paths.DataDir, "bridge")), renoise);
             var window = new MainWindow(vm, _library.Paths) { ShowActivated = false, ShowInTaskbar = false };
+            Assert.Equal($"renoise-xrns-manager v{SettingsView.AppVersion}", window.Title);
             window.SourceInitialized += (_, _) =>
             {
                 HwndSource.FromHwnd(new WindowInteropHelper(window).Handle).AddHook(AllowLargerThanScreen);

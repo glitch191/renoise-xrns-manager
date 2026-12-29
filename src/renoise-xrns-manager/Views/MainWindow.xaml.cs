@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     public MainWindow(MainViewModel vm, AppPaths paths)
     {
         InitializeComponent();
+        Title = $"renoise-xrns-manager v{SettingsView.AppVersion}";
         _vm = vm;
         _paths = paths;
         _dialogs = new DialogHost(DialogLayer);
