@@ -9,8 +9,10 @@ namespace RenoiseXrnsManager.Views;
 
 public partial class TagManagerView : UserControl
 {
+    // ToString is read by screen readers.
     public sealed record Row(TagItem Tag, int Count)
     {
+        public override string ToString() => $"{Name}, {Uses}";
         public string Name => Tag.Name;
         public Brush Brush => Tag.Brush;
         public string Uses => Count == 1 ? "1 song" : $"{Count} songs";

@@ -27,6 +27,8 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
 
     public string Name => Path.GetFileNameWithoutExtension(Song.Path);
     public string Folder { get; private set; } = RelativeFolder(root, entry.Song.Path);
+    /// <summary>Read by screen readers.</summary>
+    public override string ToString() => $"{Name}, {StatusLabel}";
     public string FolderText => Folder.Length == 0 ? "(music folder)" : Folder;
     public bool HasFolder => Folder.Length > 0;
     public string Modified => Song.ModifiedUtc.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -85,6 +87,7 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
 public sealed record ListRow(long Group, string Title, int Count, SongItem? Song)
 {
     public bool IsHeader => Song is null;
+    public override string ToString() => Song?.ToString() ?? $"{Title}, {Count}";
 }
 
 /// <summary>A column of the board. It stays the same while the user changes the name or the color of its status.</summary>

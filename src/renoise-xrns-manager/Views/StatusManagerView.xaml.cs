@@ -11,8 +11,10 @@ namespace RenoiseXrnsManager.Views;
 /// <summary>Changes the names, the colors, the order and the number of the statuses.</summary>
 public partial class StatusManagerView : UserControl
 {
+    // ToString is read by screen readers.
     public sealed record Row(SongStatus Status, int Count)
     {
+        public override string ToString() => $"{Name}, {Uses}";
         public string Name => Status.Name;
         public Brush Brush => StatusColumn.BrushFor(Status.Color);
         public string Uses => Songs(Count);
