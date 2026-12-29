@@ -288,10 +288,18 @@ public sealed class RenderQueue
         CheckFreeSpace(link.Bridge.OutputFile(job.Id));
         CheckFreeSpace(song.Path);
 
+        try { link.Bridge.CopySong(song.Path, job.Id); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("Copying a song", e);
+            End(job.Id, RenderState.Failed, "The .xrns file could not be read: " + e.Message);
+            return;
+        }
+
         Update(job.Id, j => j with { State = RenderState.Loading, StartedUtc = DateTime.UtcNow });
         SetActivity("Generating");
         string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
-        link.Send("render", job.Id, ("song", song.Path), ("sample_rate", Number(_settings.RenderSampleRate)), ("bit_depth", Number(_settings.RenderBitDepth)),
+        link.Send("render", job.Id, ("name", Path.GetFileNameWithoutExtension(song.Path)), ("sample_rate", Number(_settings.RenderSampleRate)), ("bit_depth", Number(_settings.RenderBitDepth)),
             ("interpolation", _settings.RenderInterpolation), ("plugin_delay", Number(_settings.PluginDelaySeconds)));
 
         var output = link.Bridge.OutputFile(job.Id);

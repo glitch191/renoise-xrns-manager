@@ -52,6 +52,7 @@ public sealed class RenderTests : IDisposable
         var ids = AddSongs("L'été à venir.xrns", "Broken.xrns", @"Sub\Plain.xrns", "Silent.xrns");
         var before = Directory.GetFiles(_library.Music, "*.xrns", SearchOption.AllDirectories).ToDictionary(f => f, Hash);
         _renoise.IsRunning = false; // the queue starts Renoise
+        File.SetAttributes(_library.File("Silent.xrns"), FileAttributes.ReadOnly);
         _queue.Add(ids, false);
         _queue.Start();
         await UntilStopped();
@@ -65,6 +66,7 @@ public sealed class RenderTests : IDisposable
         Assert.Equal(before, Directory.GetFiles(_library.Music, "*.xrns", SearchOption.AllDirectories).ToDictionary(f => f, Hash));
         Assert.Equal(new[] { "Broken.xrns", "L'été à venir.wav", "L'été à venir.xrns", "Silent.wav", "Silent.xrns", @"Sub\Plain.wav", @"Sub\Plain.xrns" }.Order(StringComparer.Ordinal), MusicFiles());
         Assert.True(_renoise.Finished);
+        File.SetAttributes(_library.File("Silent.xrns"), FileAttributes.Normal);
         Assert.Empty(Directory.GetFiles(Bridge, "*", SearchOption.AllDirectories));
 
         _renoise.FailOn = "";
@@ -273,13 +275,16 @@ public sealed class RenderTests : IDisposable
                         continue;
                     case "render" when request["job"] != jobId:
                         (jobId, state, message, progress) = (request["job"], "loading", "", 0);
+                        // Like Renoise, which saves the copy before it opens the next song.
+                        try { File.AppendAllText(Path.Combine(_bridge, "output", $"{session}-{jobId}.xrns"), "saved"); }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { (state, message) = ("failed", e.Message); }
                         break;
                     case "render" or "cancel" when state == "loading": state = "rendering"; break;
                     case "render" or "cancel" when state == "rendering":
                         progress = Math.Min(progress + 0.25, 0.9);
                         if (request["command"] == "cancel" && !IgnoreCancel) { state = "canceled"; break; }
                         if (HoldRender) break;
-                        var song = request.GetValueOrDefault("song", "");
+                        var song = request.GetValueOrDefault("name", "");
                         if (FailOn.Length > 0 && song.Contains(FailOn)) { (state, message) = ("failed", "Test failure"); break; }
                         WriteOutput(Path.Combine(_bridge, "output", $"{session}-{jobId}.wav"), song);
                         BeforeDone?.Invoke(song);
@@ -310,7 +315,7 @@ public sealed class RenderTests : IDisposable
         private void Reply(string session, string state, string job, double progress, string message)
         {
             var text = string.Create(CultureInfo.InvariantCulture,
-                $"protocol=1\nversion=1.0\nsession={session}\nbeat={++_beat}\nstate={state}\njob={job}\nprogress={progress}\nmessage={message}\nend=1\n");
+                $"protocol={RenoiseBridge.Protocol}\nversion=1.1\nsession={session}\nbeat={++_beat}\nstate={state}\njob={job}\nprogress={progress}\nmessage={message}\nend=1\n");
             for (var attempt = 0; attempt < 20; attempt++)
             {
                 try { File.WriteAllText(Path.Combine(_bridge, "reply.txt"), text, new UTF8Encoding(false)); return; }

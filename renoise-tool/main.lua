@@ -2,14 +2,18 @@
 --
 -- The application and this tool exchange two small text files of key=value lines in
 -- %LOCALAPPDATA%\renoise-xrns-manager\bridge: request.txt and reply.txt. The last line of a complete
--- file is "end=1". Known requests are hello, render, cancel and finish. Nothing received is executed,
--- songs are never saved or changed, and WAV files are only written to the "output" sub folder.
+-- file is "end=1". Known requests are hello, render, cancel and finish. Nothing received is executed.
+--
+-- The application puts a copy of each song in the "output" sub folder, and WAV files are written there too.
+-- The songs of the user are never rendered or saved, only the copies. Rendering can leave a song marked as
+-- changed, so a copy is saved before the next song is opened. Otherwise Renoise would ask about it each time.
 
-local PROTOCOL = 1
-local VERSION = "1.0" -- same as in manifest.xml
+local PROTOCOL = 2
+local VERSION = "1.1" -- same as in manifest.xml
 local TICK_MS = 500
 local REQUEST_MAX_AGE = 30 -- seconds without a sign of the application
 local LOAD_TICKS = 60      -- ticks to wait for a song. They stop while Renoise loads or shows a dialog
+local SAVE_TICKS = 20      -- ticks to wait until a copy is saved
 local QUIET_TICKS = 4      -- ticks without rendering before a render counts as interrupted
 
 local SAMPLE_RATES = { [22050] = true, [44100] = true, [48000] = true, [88200] = true, [96000] = true, [192000] = true }
@@ -64,20 +68,48 @@ local function on_new_document()
   if session then session.document_changed = true end
 end
 
+local function on_saved_document()
+  if session then session.saved = true end
+end
+
+local function is_copy(path)
+  local folder = bridge .. "output\\"
+  return #path > #folder and same_path(path:sub(1, #folder), folder)
+end
+
 local function open_session(id)
   session = { id = id, state = "ready", original = renoise.song().file_name }
   renoise.tool().app_new_document_observable:add_notifier(on_new_document)
+  renoise.tool().app_saved_document_observable:add_notifier(on_saved_document)
 end
 
 local function close_session()
   renoise.tool().app_new_document_observable:remove_notifier(on_new_document)
+  renoise.tool().app_saved_document_observable:remove_notifier(on_saved_document)
   session = nil
 end
 
-local function load_song(path)
+-- Opens the next song once the copy that is open now is saved. Without a path it opens an empty song.
+local function step_open()
+  local next_song = session.next_song
+  if not next_song or not (session.saved or session.load_ticks > SAVE_TICKS) then return end
+  session.next_song = nil
   session.document_changed = false
   session.load_ticks = 0
-  renoise.app():load_song(path) -- returns at once, the song is opened later
+  -- Both return at once, the song is opened later.
+  if next_song.path then renoise.app():load_song(next_song.path) else renoise.app():new_song() end
+end
+
+local function open_song(path)
+  session.next_song = { path = path }
+  session.load_ticks = 0
+  session.document_changed = false
+  session.saved = true
+  if is_copy(renoise.song().file_name) then
+    session.saved = false
+    renoise.app():save_song()
+  end
+  step_open()
 end
 
 -- Jobs
@@ -97,7 +129,7 @@ local function begin_job(request)
   if not id or id < 1 or id ~= math.floor(id) then return end
   session.job = {
     id = id,
-    song = request.song or "",
+    song = ("%soutput\\%s-%d.xrns"):format(bridge, session.id, id),
     plugin_delay = math.max(0, math.min(tonumber(request.plugin_delay) or 5, 600)),
     output = ("%soutput\\%s-%d.wav"):format(bridge, session.id, id),
     options = {
@@ -109,13 +141,13 @@ local function begin_job(request)
   if not SAMPLE_RATES[job.options.sample_rate] or not BIT_DEPTHS[job.options.bit_depth] or not INTERPOLATIONS[job.options.interpolation] then
     return set_state("failed", "The render settings are not valid.")
   end
-  if not job.song:lower():match("%.xrns$") or not io.exists(job.song) then
-    return set_state("failed", "Renoise cannot find the song file.")
+  if not io.exists(job.song) then
+    return set_state("failed", "Renoise cannot find the copy of the song.")
   end
   set_state("loading")
   reply() -- Renoise does not answer while it loads
-  renoise.app():show_status("renoise-xrns-manager: loading a song to render")
-  load_song(job.song)
+  renoise.app():show_status("renoise-xrns-manager: loading " .. (request.name or "a song"))
+  open_song(job.song)
 end
 
 local function start_render()
@@ -130,6 +162,7 @@ end
 local function step_job()
   local job = session.job
   if job.state == "loading" then
+    step_open()
     if session.document_changed then
       if job.cancel then set_state("canceled")
       elseif same_path(renoise.song().file_name, job.song) then set_state("waiting")
@@ -166,12 +199,15 @@ end
 local function step_finish()
   if session.state ~= "restoring" then
     session.job = nil
-    if session.original == "" or same_path(session.original, renoise.song().file_name) or not io.exists(session.original) then return true end
+    if not is_copy(renoise.song().file_name) then return true end -- nothing was rendered
+    local original = session.original
+    if original == "" or is_copy(original) or not io.exists(original) then original = nil end
     session.state = "restoring"
     reply()
-    load_song(session.original)
+    open_song(original)
     return false
   end
+  step_open()
   session.load_ticks = session.load_ticks + 1
   return session.document_changed or session.load_ticks > LOAD_TICKS
 end

@@ -13,7 +13,7 @@ public sealed record ToolReply(int Protocol, string Version, string Session, lon
 /// </summary>
 public sealed class RenoiseBridge : IDisposable
 {
-    public const int Protocol = 1;
+    public const int Protocol = 2;
     private readonly string _request, _reply, _output;
     private readonly FileStream _lock;
     private (string Command, long Job, IReadOnlyList<(string, string)> Fields) _last = ("hello", 0, []);
@@ -26,8 +26,7 @@ public sealed class RenoiseBridge : IDisposable
         _output = Path.Combine(folder, "output");
         Directory.CreateDirectory(_output);
         _lock = new FileStream(Path.Combine(folder, "app.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
-        // Renders that nobody collected, for example after a crash.
-        foreach (var file in Directory.GetFiles(_output, "*.wav")) TryDelete(file);
+        ClearOutput(); // files left behind, for example after a crash
         TryDelete(_reply);
     }
 
@@ -37,6 +36,17 @@ public sealed class RenoiseBridge : IDisposable
     public string Session { get; } = Guid.NewGuid().ToString("N");
 
     public string OutputFile(long job) => Path.Combine(_output, string.Create(CultureInfo.InvariantCulture, $"{Session}-{job}.wav"));
+
+    /// <summary>
+    /// Copies the song for the tool, which only opens copies. The original can then neither be changed nor make
+    /// Renoise ask whether to save it.
+    /// </summary>
+    public void CopySong(string song, long job)
+    {
+        var copy = Path.ChangeExtension(OutputFile(job), ".xrns");
+        File.Copy(song, copy, true);
+        File.SetAttributes(copy, FileAttributes.Normal); // a read only song would give a copy that cannot be saved
+    }
 
     public void Send(string command, long job = 0, params (string Key, string Value)[] fields)
     {
@@ -90,6 +100,12 @@ public sealed class RenoiseBridge : IDisposable
     {
         TryDelete(_request);
         TryDelete(_reply);
+        ClearOutput();
+    }
+
+    private void ClearOutput()
+    {
+        foreach (var file in Directory.GetFiles(_output)) TryDelete(file);
     }
 
     private static void TryDelete(string file)

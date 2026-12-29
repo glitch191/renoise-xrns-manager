@@ -2,7 +2,7 @@
 <RenoiseScriptingTool doc_version="0">
   <ApiVersion>6.2</ApiVersion>
   <Id>com.glitch191.RenoiseXrnsManager</Id>
-  <Version>1.0</Version>
+  <Version>1.1</Version>
   <Author>glitch191</Author>
   <Name>renoise-xrns-manager</Name>
   <Category>Automation</Category>
