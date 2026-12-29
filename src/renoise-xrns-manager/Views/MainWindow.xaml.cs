@@ -569,7 +569,8 @@ public partial class MainWindow : Window
         FolderPanel.Visibility = FoldersShown ? Visibility.Visible : Visibility.Collapsed;
         DetailsPanel.Visibility = DetailsShown ? Visibility.Visible : Visibility.Collapsed;
         QueuePanel.Visibility = _queueShown ? Visibility.Visible : Visibility.Collapsed;
-        PlayingName.Visibility = Root.ActualWidth < 700 ? Visibility.Collapsed : Visibility.Visible;
+        // The long text would take the width of the position in a narrow window.
+        AutoPlayBox.Content = Root.ActualWidth < 1000 ? "Play when selected" : "Play the WAV as soon as a song is selected";
     }
 
     private void OnToggleFolders(object sender, RoutedEventArgs e)
@@ -843,6 +844,12 @@ public partial class MainWindow : Window
     {
         var wav = (_vm.Playing ?? _vm.Current)?.Entry.Wav;
         WaveformArea.Show(wav?.Path, wav?.ModifiedUtc ?? default);
+        // Decided by the file and not by the waveform, which is read later: nothing moves between two songs with a WAV.
+        foreach (var element in new FrameworkElement[] { PositionText, PositionSlider, DurationText })
+        {
+            Grid.SetRow(element, wav is null ? 0 : 1);
+            Grid.SetRowSpan(element, wav is null ? 2 : 1);
+        }
     }
 
     /// <summary>

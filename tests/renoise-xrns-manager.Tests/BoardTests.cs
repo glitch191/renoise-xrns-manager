@@ -88,12 +88,25 @@ public sealed class BoardTests : IDisposable
 
             // Choosing another song ends the one that is playing.
             var song = vm.AllSongs.Single(s => s.Name == "Song 5");
-            vm.SetSelection([song]);
             var waveform = (WaveformView)window.FindName("WaveformArea");
             var slider = (FrameworkElement)window.FindName("PositionSlider");
+            double Y(string name, double part) => ((FrameworkElement)window.FindName(name)) is var e ? e.TranslatePoint(new Point(0, e.ActualHeight * part), window).Y : 0;
+            // Without a WAV, the position is level with the controls on both sides.
+            vm.SetSelection([vm.AllSongs.Single(s => s.Name == "Song 0")]);
+            window.UpdateLayout();
+            foreach (var name in new[] { "PositionSlider", "PositionText", "DurationText", "VolumeSlider" }) Assert.Equal(Y("PlayButton", 0.5), Y(name, 0.5), 1.0);
+            var height = Y("PlayButton", 0.5);
+            vm.SetSelection([song]);
             await Until(() => waveform.HasWaveform);
             Assert.Equal(slider.ActualWidth, waveform.ActualWidth, 0.5);
             Assert.Equal(slider.TranslatePoint(new Point(), window).X, waveform.TranslatePoint(new Point(), window).X, 0.5);
+
+            // With one, the controls do not move, and the waveform and the position are above and below their middle.
+            window.UpdateLayout();
+            Assert.Equal(height, Y("PlayButton", 0.5), 0.1);
+            Assert.Equal(height, Y("LoopBox", 1), 1.5);
+            Assert.Equal(height, Y("AutoPlayBox", 0), 1.5);
+            Assert.True(Y("WaveformArea", 0.5) < height && Y("PositionSlider", 0.5) > height);
 
             // A press and a release on the waveform choose a place. The mouse itself is not moved.
             var chosen = new List<double?>();
@@ -141,6 +154,7 @@ public sealed class BoardTests : IDisposable
             }
             vm.SetSelection([vm.AllSongs.Single(s => s.Name == "Song 0")]);
             await Until(() => vm.Playing is null && !waveform.HasWaveform); // Song 0 has no WAV
+            await CheckDetailsAndAutoPlayAsync(window, vm, song);
             window.Close();
             finished.TrySetResult();
         }
@@ -160,6 +174,29 @@ public sealed class BoardTests : IDisposable
         Assert.InRange(After(0.05, 60).X, 50, 400); // late at first
         Assert.InRange(After(0.6, 60).X, 499, 501); // then exactly at the pointer
         foreach (var time in new[] { 0.05, 0.1, 0.2 }) Assert.InRange(After(time, 360).X - After(time, 60).X, -5, 5);
+    }
+
+    private async Task CheckDetailsAndAutoPlayAsync(MainWindow window, MainViewModel vm, SongItem song)
+    {
+        var details = (DetailsView)window.FindName("Details");
+        var (depth, rate) = ((System.Windows.Controls.TextBlock)details.FindName("DepthText"), (System.Windows.Controls.TextBlock)details.FindName("RateText"));
+        Assert.Equal(Visibility.Collapsed, depth.Visibility);
+        Assert.Equal(Visibility.Collapsed, rate.Visibility);
+
+        // The option is stored, and selecting the card is then enough to play it.
+        var option = (System.Windows.Controls.CheckBox)window.FindName("AutoPlayBox");
+        Assert.False(option.IsChecked);
+        option.IsChecked = true;
+        Assert.True(Settings.Load(_library.Paths).AutoPlay);
+        var list = Lists(window).Single(l => l.Items.Contains(song));
+        list.SelectedItem = song;
+        Assert.Equal(song, vm.Playing);
+        var format = Audio.WavFormat.Read(song.Entry.Wav!.Path);
+        await Until(() => rate.Text == $"{format.SampleRate} Hz" && depth.Text.StartsWith($"{format.BitDepth} bit", StringComparison.Ordinal));
+        Assert.Equal(Visibility.Visible, depth.Visibility);
+        await vm.Player.StopAsync();
+        option.IsChecked = false;
+        Assert.False(Settings.Load(_library.Paths).AutoPlay);
     }
 
     private static async Task CheckStatusesAsync(MainWindow window, MainViewModel vm)

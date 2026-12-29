@@ -20,14 +20,16 @@
         </Border>
 
         <Grid x:Name="Facts" Margin="0,8,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="84"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
           <Grid.Resources><Style TargetType="TextBlock"><Setter Property="Margin" Value="0,2"/><Setter Property="TextWrapping" Value="Wrap"/></Style></Grid.Resources>
           <TextBlock Text="Folder" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="FolderText" Grid.Column="1"/>
           <TextBlock Grid.Row="1" Text="Modified" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="ModifiedText" Grid.Row="1" Grid.Column="1"/>
           <TextBlock Grid.Row="2" Text="Size" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="SizeText" Grid.Row="2" Grid.Column="1"/>
           <TextBlock Grid.Row="3" Text="BPM" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="BpmText" Grid.Row="3" Grid.Column="1"/>
           <TextBlock Grid.Row="4" Text="WAV" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="WavText" Grid.Row="4" Grid.Column="1"/>
+          <TextBlock x:Name="DepthLabel" Grid.Row="5" Text="Bit depth" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="DepthText" Grid.Row="5" Grid.Column="1"/>
+          <TextBlock x:Name="RateLabel" Grid.Row="6" Text="Sample rate" Foreground="{StaticResource MutedTextBrush}"/><TextBlock x:Name="RateText" Grid.Row="6" Grid.Column="1"/>
         </Grid>
 
         <WrapPanel x:Name="GenerateArea" Margin="0,8,0,0">

@@ -23,6 +23,7 @@ public sealed class Settings
     public List<string> ExcludedFolders { get; set; } = ["User Library"];
     public double Zoom { get; set; } = DefaultZoom;
     public double Volume { get; set; } = 1;
+    /// <summary>Selecting a song plays its WAV.</summary>
     public bool AutoPlay { get; set; }
     public bool Loop { get; set; }
     public CloseBehavior CloseBehavior { get; set; } = CloseBehavior.Quit;

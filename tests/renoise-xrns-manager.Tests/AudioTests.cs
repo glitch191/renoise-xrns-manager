@@ -39,6 +39,7 @@ public sealed class AudioTests : IDisposable
         }
         else WriteTone(path, plain, 1);
 
+        Assert.Equal(new WavFormat(44100, bits, isFloat), WavFormat.Read(path));
         using var source = new WavSampleSource(path);
         Assert.Equal(1, source.Duration.TotalSeconds, 2);
         var buffer = new float[44100 * 2];
