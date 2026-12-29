@@ -58,6 +58,7 @@ public partial class App : Application
         UpdateTray();
         _window.CloseBehaviorChanged += UpdateTray;
         _window.Show();
+        PrepareStartWithWindows(vm);
 
         _library.SetScope(_settings.MusicFolder, _settings.ExcludedFolders);
         _library.Start();
@@ -68,6 +69,18 @@ public partial class App : Application
             try { FormerExplorerMenu.Remove(Microsoft.Win32.Registry.CurrentUser); }
             catch (Exception ex) { Log.Error("Removing the former Explorer menu", ex); }
         });
+    }
+
+    private void PrepareStartWithWindows(MainViewModel vm)
+    {
+        if (SettingsView.AppVersion.EndsWith("-dev", StringComparison.Ordinal)) return; // a build that is being worked on
+        try
+        {
+            if (!StartupEntry.ForCurrentUser(_paths).Prepare(_settings)) return;
+            _settings.Save(_paths);
+            vm.Message = "The application now starts with Windows. You can turn this off in Settings.";
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException) { Log.Error("Starting with Windows", e); }
     }
 
     public void ApplyZoom(double zoom)

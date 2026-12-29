@@ -17,6 +17,8 @@ public sealed class Settings
     public bool AutoPlay { get; set; }
     public bool Loop { get; set; }
     public CloseBehavior CloseBehavior { get; set; } = CloseBehavior.Quit;
+    /// <summary>The last choice. Null means: not decided yet, see StartupEntry.Prepare. Windows keeps the entry itself.</summary>
+    public bool? StartWithWindows { get; set; }
     public bool ListView { get; set; }
     public bool GroupByTag { get; set; }
     public string SortColumn { get; set; } = "Name";
