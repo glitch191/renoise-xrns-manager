@@ -25,11 +25,11 @@ public partial class SettingsView : UserControl
         Refresh();
     }
 
-    public Button FirstButton => ChangeFolderButton;
+    public Button FirstButton => AddFolderButton;
 
     private void Refresh()
     {
-        FolderText.Text = _vm.Settings.MusicFolder ?? "No folder chosen";
+        ShowFolders();
         ZoomText.Text = $"{_vm.Settings.Zoom * 100:0}%";
         QuitChoice.IsChecked = _vm.Settings.CloseBehavior == CloseBehavior.Quit;
         TrayChoice.IsChecked = !QuitChoice.IsChecked;
@@ -53,10 +53,33 @@ public partial class SettingsView : UserControl
     public static string AppVersion =>
         System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(App).Assembly)?.InformationalVersion ?? "n/a";
 
-    private void OnChangeFolder(object sender, RoutedEventArgs e)
+    private void ShowFolders()
+    {
+        FolderList.Children.Clear();
+        foreach (var folder in _vm.Settings.MusicFolders)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            // There is always one, otherwise there would be nothing to show.
+            var remove = new Button { Content = "Remove", Margin = new Thickness(8, 0, 0, 0), IsEnabled = _vm.Settings.MusicFolders.Count > 1 };
+            System.Windows.Automation.AutomationProperties.SetName(remove, "Remove " + folder);
+            remove.Click += (_, _) =>
+            {
+                SaveExclusions();
+                _window.SetMusicFolders([.. _vm.Settings.MusicFolders.Where(f => f != folder)]);
+                Refresh();
+                AddFolderButton.Focus();
+            };
+            DockPanel.SetDock(remove, Dock.Right);
+            row.Children.Add(remove);
+            row.Children.Add(new TextBlock { Text = folder, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+            FolderList.Children.Add(row);
+        }
+    }
+
+    private void OnAddFolders(object sender, RoutedEventArgs e)
     {
         SaveExclusions();
-        if (FolderChoiceView.Browse(_vm.Settings.MusicFolder) is { } folder) _window.SetMusicFolder(folder);
+        _window.AddMusicFolders();
         Refresh();
     }
 
@@ -68,7 +91,7 @@ public partial class SettingsView : UserControl
         if (folders.SequenceEqual(_vm.Settings.ExcludedFolders)) return;
         _vm.Settings.ExcludedFolders = folders;
         _vm.SaveSettings();
-        _vm.Library.SetScope(_vm.Settings.MusicFolder, folders);
+        _vm.Library.SetScope(_vm.Settings.MusicFolders, folders);
     }
 
     private void OnZoomIn(object sender, RoutedEventArgs e) { _window.StepZoom(1); Refresh(); }

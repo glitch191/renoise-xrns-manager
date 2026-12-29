@@ -3,7 +3,7 @@ using Forms = System.Windows.Forms;
 
 namespace RenoiseXrnsManager.Shell;
 
-/// <summary>Icon in the notification area. Exists only when the application stays there after closing.</summary>
+/// <summary>Icon in the notification area. Exists only when the application starts there or stays there after closing.</summary>
 public sealed class TrayIcon : IDisposable
 {
     private readonly Forms.NotifyIcon _icon;

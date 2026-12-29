@@ -14,7 +14,7 @@ public sealed class LiveUpdateTests : IDisposable
         _library.AddSong("first.xrns", 100);
         _service = new LibraryService(_library.Database);
         _service.Changed += s => { if (_last is null || s.Version > _last.Version) _last = s; };
-        _service.SetScope(_library.Music, ["User Library"]);
+        _service.SetScope([_library.Music], ["User Library"]);
         _service.Start();
     }
 
@@ -76,12 +76,55 @@ public sealed class LiveUpdateTests : IDisposable
         var away = _library.Music + " away";
         Directory.Move(_library.Music, away);
         _service.RequestScan();
-        await TestLibrary.WaitUntil(() => _last is { RootExists: false });
+        await TestLibrary.WaitUntil(() => _last is { IsAvailable: false });
         Assert.Empty(_last!.Songs); // otherwise every song would be shown without its WAV
         Directory.Move(away, _library.Music);
         _service.RequestScan();
         await TestLibrary.WaitUntil(() => Find("first.xrns") is not null);
         _library.AssertMarked(id, "first.xrns", "first.xrns");
+    }
+
+    [Fact]
+    public async Task Several_music_folders_are_followed_and_one_can_be_away()
+    {
+        await TestLibrary.WaitUntil(() => Find("first.xrns")?.Song.Bpm == 100);
+        var id = _library.Mark("first.xrns");
+        var other = _library.Music + " other";
+        var second = Path.Combine(other, "Sub", "second.xrns");
+        Directory.CreateDirectory(Path.GetDirectoryName(second)!);
+        TestLibrary.WriteSong(second, 90, "second");
+        _service.SetScope([_library.Music, other], ["User Library"]);
+        SongEntry? Second() => _last?.Songs.FirstOrDefault(s => !s.Song.IsMissing && s.Song.Path == second);
+        await TestLibrary.WaitUntil(() => Second()?.Song.Bpm == 90 && Find("first.xrns") is not null);
+
+        // Both are watched.
+        TestLibrary.WriteSong(second, 95, "second, changed");
+        _library.AddSong("third.xrns", 70);
+        await TestLibrary.WaitUntil(() => Second()?.Song.Bpm == 95 && Find("third.xrns")?.Song.Bpm == 70);
+
+        // One is away: only its songs are hidden, and a copy elsewhere does not take their data.
+        var copy = File.ReadAllBytes(_library.File("first.xrns"));
+        Directory.Move(_library.Music, _library.Music + " away");
+        File.WriteAllBytes(Path.Combine(other, "first.xrns"), copy);
+        _service.RequestScan();
+        await TestLibrary.WaitUntil(() => _last is { UnavailableRoots.Count: 1, IsAvailable: true, Songs.Count: 2 });
+        Assert.All(_last!.Songs, s => Assert.StartsWith(other, s.Song.Path));
+        TestLibrary.WriteSong(second, 99, "second, changed again");
+        await TestLibrary.WaitUntil(() => Second()?.Song.Bpm == 99);
+
+        // It is found again by itself.
+        Directory.Move(_library.Music + " away", _library.Music);
+        await TestLibrary.WaitUntil(() => _last is { UnavailableRoots.Count: 0 } && Find("first.xrns") is not null, 8);
+        _library.AssertMarked(id, "first.xrns", "first.xrns");
+
+        // A song that moves from one music folder to the other keeps its data.
+        File.Move(_library.File("first.xrns"), Path.Combine(other, "moved.xrns"));
+        await TestLibrary.WaitUntil(() => _last!.Songs.Any(s => s.Song.Id == id && s.Song.Path == Path.Combine(other, "moved.xrns")));
+
+        // A removed folder hides its songs without marking them as missing.
+        _service.SetScope([_library.Music], ["User Library"]);
+        await TestLibrary.WaitUntil(() => _last is { Roots.Count: 1, Songs.Count: 1 });
+        Assert.All(_library.Database.GetSongs(), s => Assert.False(s.IsMissing));
     }
 
     [Fact]

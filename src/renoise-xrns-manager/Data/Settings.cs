@@ -8,7 +8,9 @@ public sealed class Settings
 {
     public const double DefaultZoom = 1.25, MinZoom = 1.0, MaxZoom = 2.0;
 
-    /// <summary>Null until the user has chosen a folder.</summary>
+    /// <summary>Empty until the user has chosen a folder.</summary>
+    public List<string> MusicFolders { get; set; } = [];
+    /// <summary>The first one. Only written for versions before 1.2, which knew a single folder, and read from their settings.</summary>
     public string? MusicFolder { get; set; }
     /// <summary>Names or relative paths of sub folders that are not scanned.</summary>
     public List<string> ExcludedFolders { get; set; } = ["User Library"];
@@ -63,6 +65,8 @@ public sealed class Settings
         try
         {
             var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(paths.SettingsFile), Options) ?? new Settings();
+            settings.MusicFolders = [.. (settings.MusicFolders ?? []).Where(f => !string.IsNullOrWhiteSpace(f))];
+            if (settings.MusicFolders.Count == 0 && !string.IsNullOrWhiteSpace(settings.MusicFolder)) settings.MusicFolders.Add(settings.MusicFolder);
             settings.Zoom = ClampZoom(settings.Zoom);
             settings.Volume = Math.Clamp(settings.Volume, 0, 1);
             if (!SampleRates.Contains(settings.RenderSampleRate)) settings.RenderSampleRate = 44100;
@@ -83,6 +87,7 @@ public sealed class Settings
 
     public void Save(AppPaths paths)
     {
+        MusicFolder = MusicFolders.FirstOrDefault();
         var temp = paths.SettingsFile + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(this, Options));
         File.Move(temp, paths.SettingsFile, true);

@@ -30,14 +30,14 @@ public partial class FolderChoiceView : UserControl
 
     private void OnBrowse(object sender, RoutedEventArgs e)
     {
-        if (Browse(FolderBox.Text) is { } folder) FolderBox.Text = folder;
+        if (Browse(FolderBox.Text, false) is [var folder]) FolderBox.Text = folder;
     }
 
-    /// <summary>Opens the Windows folder dialog. Returns null when it is canceled.</summary>
-    public static string? Browse(string? start)
+    /// <summary>Opens the Windows folder dialog. Returns nothing when it is canceled.</summary>
+    public static string[] Browse(string? start, bool several)
     {
-        var dialog = new OpenFolderDialog { Title = "Choose the music folder" };
+        var dialog = new OpenFolderDialog { Title = several ? "Choose one or more music folders" : "Choose the music folder", Multiselect = several };
         if (Directory.Exists(start)) dialog.InitialDirectory = start;
-        return dialog.ShowDialog(Application.Current.MainWindow) == true ? dialog.FolderName : null;
+        return dialog.ShowDialog(Application.Current.MainWindow) == true ? dialog.FolderNames : [];
     }
 }

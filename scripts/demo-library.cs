@@ -37,9 +37,9 @@ for (var i = 0; names.Count < count; i++)
 }
 
 var paths = new AppPaths(Path.Combine(target, "Data"));
-new Settings { MusicFolder = music }.Save(paths);
+new Settings { MusicFolders = [music] }.Save(paths);
 var database = new Database(paths.DatabaseFile);
-LibrarySync.Run(database, new LibraryScope(music, ["User Library"]), _ => true);
+LibrarySync.Run(database, new LibraryScope([music], ["User Library"]), _ => true);
 var tags = tagNames.Select(database.GetOrCreateTag).ToArray();
 var songs = database.GetSongs();
 database.SetStatus(songs.ToDictionary(s => s.Id, _ => random.Next(100) switch { < 25 => 0, < 45 => 1, < 62 => 2, < 80 => 3, < 90 => 4, _ => 5 }));

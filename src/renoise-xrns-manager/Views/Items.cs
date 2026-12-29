@@ -16,7 +16,7 @@ public sealed record TagItem(long Id, string Name, int Color)
 }
 
 /// <summary>One song in the views. The object stays the same while its content is updated.</summary>
-public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem> tags, string statusLabel) : Observable
+public sealed class SongItem(SongEntry entry, IReadOnlyList<string> roots, IReadOnlyList<TagItem> tags, string statusLabel) : Observable
 {
     private bool _isPlaying;
 
@@ -26,7 +26,7 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
     public IReadOnlyList<TagItem> Tags { get; private set; } = tags;
 
     public string Name => Path.GetFileNameWithoutExtension(Song.Path);
-    public string Folder { get; private set; } = RelativeFolder(root, entry.Song.Path);
+    public string Folder { get; private set; } = FolderIn(roots, entry.Song.Path);
     /// <summary>Read by screen readers.</summary>
     public override string ToString() => $"{Name}, {StatusLabel}";
     public string FolderText => Folder.Length == 0 ? "(music folder)" : Folder;
@@ -62,10 +62,10 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
         _ => "WAV ready",
     };
 
-    public void Update(SongEntry entry, string root, IReadOnlyList<TagItem> tags, string statusLabel, bool needsMatch)
+    public void Update(SongEntry entry, IReadOnlyList<string> roots, IReadOnlyList<TagItem> tags, string statusLabel, bool needsMatch)
     {
         // Lists inside records are compared by reference, so they are compared separately.
-        var folder = RelativeFolder(root, entry.Song.Path);
+        var folder = FolderIn(roots, entry.Song.Path);
         var same = Folder == folder && Entry.Song with { TagIds = entry.Song.TagIds } == entry.Song && Equals(Entry.Wav, entry.Wav)
             && Tags.SequenceEqual(tags) && StatusLabel == statusLabel && NeedsMatch == needsMatch;
         Entry = entry;
@@ -77,10 +77,13 @@ public sealed class SongItem(SongEntry entry, string root, IReadOnlyList<TagItem
         Raise(""); // every property
     }
 
-    private static string RelativeFolder(string root, string path)
+    /// <summary>Relative to the music folder. It starts with the name of the music folder when there are several.</summary>
+    private static string FolderIn(IReadOnlyList<string> roots, string path)
     {
+        var root = roots.FirstOrDefault(r => LibraryScope.IsUnder(path, r)) ?? Path.GetDirectoryName(path)!;
         var relative = Path.GetRelativePath(root, Path.GetDirectoryName(path)!);
-        return relative == "." ? "" : relative;
+        if (relative == ".") relative = "";
+        return roots.Count > 1 ? Path.Join(LibraryScope.NameOf(root, roots), relative) : relative;
     }
 }
 

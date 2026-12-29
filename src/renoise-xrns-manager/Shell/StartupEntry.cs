@@ -6,11 +6,23 @@ namespace RenoiseXrnsManager.Shell;
 /// <summary>Start with Windows, for the current user only. There is one entry, which opens one data folder.</summary>
 public sealed class StartupEntry(RegistryKey root, AppPaths paths, string executable, string runPath = @"Software\Microsoft\Windows\CurrentVersion\Run")
 {
+    /// <summary>Starts the application without a window.</summary>
+    public const string TrayOption = "--tray";
+
     public static StartupEntry ForCurrentUser(AppPaths paths) => new(Registry.CurrentUser, paths, Environment.ProcessPath!);
 
     /// <summary>True when Windows opens this data folder, with this executable or with an earlier one.</summary>
-    public bool IsEnabled => Command is { } command && command.EndsWith(Arguments, StringComparison.OrdinalIgnoreCase)
-        && command.IndexOf('"', 1) == command.Length - Arguments.Length - 1;
+    public bool IsEnabled
+    {
+        get
+        {
+            if (Command is not { Length: > 1 } command || command.IndexOf('"', 1) is not (> 0 and var end)) return false;
+            var arguments = command[(end + 1)..];
+            // Versions before 1.2 opened the window.
+            if (arguments.StartsWith(" " + TrayOption, StringComparison.OrdinalIgnoreCase)) arguments = arguments[(TrayOption.Length + 1)..];
+            return arguments.Equals(DataArguments, StringComparison.OrdinalIgnoreCase);
+        }
+    }
 
     private string? Command
     {
@@ -22,12 +34,12 @@ public sealed class StartupEntry(RegistryKey root, AppPaths paths, string execut
     }
 
     // A backslash before the last quote would escape it.
-    private string Arguments => paths.IsDefault ? "" : $" --data-dir \"{paths.DataDir}{(paths.DataDir.EndsWith('\\') ? "\\" : "")}\"";
+    private string DataArguments => paths.IsDefault ? "" : $" --data-dir \"{paths.DataDir}{(paths.DataDir.EndsWith('\\') ? "\\" : "")}\"";
 
     public void Set(bool enabled)
     {
         using var key = root.CreateSubKey(runPath);
-        if (enabled) key.SetValue(AppPaths.AppName, $"\"{executable}\"{Arguments}");
+        if (enabled) key.SetValue(AppPaths.AppName, $"\"{executable}\" {TrayOption}{DataArguments}");
         else key.DeleteValue(AppPaths.AppName, throwOnMissingValue: false);
     }
 

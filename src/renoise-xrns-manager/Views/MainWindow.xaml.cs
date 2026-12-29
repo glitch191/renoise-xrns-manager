@@ -88,7 +88,7 @@ public partial class MainWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         FocusSongs();
-        if (_vm.Settings.MusicFolder is null) await ChooseFirstFolderAsync();
+        if (_vm.Settings.MusicFolders.Count == 0) await ChooseFirstFolderAsync();
     }
 
     private void OnViewModelChanged(string? property)
@@ -698,23 +698,35 @@ public partial class MainWindow : Window
         CloseBehaviorChanged?.Invoke();
     }
 
-    private void OnChangeFolder(object sender, RoutedEventArgs e)
+    private void OnAddFolders(object sender, RoutedEventArgs e) => AddMusicFolders();
+
+    /// <summary>Lets the user choose folders and adds them to the present ones.</summary>
+    public void AddMusicFolders()
     {
-        if (FolderChoiceView.Browse(_vm.Settings.MusicFolder) is { } folder) SetMusicFolder(folder);
+        var present = _vm.Settings.MusicFolders;
+        var folders = present;
+        string? covered = null;
+        foreach (var folder in FolderChoiceView.Browse(present.LastOrDefault(), true))
+        {
+            if (LibraryScope.Add(folders, folder, out var parent) is { } added) folders = added;
+            else covered = $"\"{folder}\" is already part of {parent}. If its songs are not shown, look at the excluded sub folders in Settings.";
+        }
+        if (folders != present) SetMusicFolders(folders);
+        if (covered is not null) _vm.Message = covered;
     }
 
     private async Task ChooseFirstFolderAsync()
     {
-        var view = new FolderChoiceView(folder => { SetMusicFolder(folder); _dialogs.CloseTop(); });
+        var view = new FolderChoiceView(folder => { SetMusicFolders([folder]); _dialogs.CloseTop(); });
         await _dialogs.ShowAsync("Choose your music folder", view, 620, canCancel: false, focus: view.DefaultButton);
     }
 
-    public void SetMusicFolder(string folder)
+    public void SetMusicFolders(List<string> folders)
     {
-        _vm.Settings.MusicFolder = folder;
+        _vm.Settings.MusicFolders = folders;
         _vm.SaveSettings();
         _vm.ClearFilters();
-        _vm.Library.SetScope(folder, _vm.Settings.ExcludedFolders);
+        _vm.Library.SetScope(folders, _vm.Settings.ExcludedFolders);
     }
 
     public Task<bool> ConfirmAsync(string title, string text, string confirmLabel) => _dialogs.ConfirmAsync(title, text, confirmLabel);

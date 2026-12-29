@@ -15,7 +15,7 @@ public sealed class TestLibrary : IDisposable
         Music = Directory.CreateDirectory(Path.Combine(_base, "Music")).FullName;
         Paths = new AppPaths(Path.Combine(_base, "Data"));
         Database = new Database(Paths.DatabaseFile);
-        Scope = new LibraryScope(Music, ["User Library"]);
+        Scope = new LibraryScope([Music], ["User Library"]);
     }
 
     public string Music { get; }

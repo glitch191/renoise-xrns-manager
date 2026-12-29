@@ -177,14 +177,17 @@ public sealed class DatabaseTests : IDisposable
     public void Settings_are_stored_and_invalid_values_corrected()
     {
         var settings = Settings.Load(_library.Paths);
-        Assert.Null(settings.MusicFolder);
+        Assert.Empty(settings.MusicFolders);
         Assert.Equal(1.25, settings.Zoom);
-        settings.MusicFolder = _library.Music;
+        settings.MusicFolders = [_library.Music, @"D:\Other"];
         settings.Zoom = 9;
         settings.Save(_library.Paths);
         var loaded = Settings.Load(_library.Paths);
-        Assert.Equal(_library.Music, loaded.MusicFolder);
+        Assert.Equal([_library.Music, @"D:\Other"], loaded.MusicFolders);
         Assert.Equal(2, loaded.Zoom);
+        // The settings of versions before 1.2 have a single folder.
+        File.WriteAllText(_library.Paths.SettingsFile, """{ "MusicFolder": "D:\\Songs", "Zoom": 1.5 }""");
+        Assert.Equal([@"D:\Songs"], Settings.Load(_library.Paths).MusicFolders);
         File.WriteAllText(_library.Paths.SettingsFile, "{ damaged");
         Assert.Equal(1.25, Settings.Load(_library.Paths).Zoom);
         Assert.True(File.Exists(_library.Paths.SettingsFile + ".unreadable"));

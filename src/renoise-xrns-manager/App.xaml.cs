@@ -19,14 +19,17 @@ public partial class App : Application
     private readonly AudioPlayer _player = new();
     private readonly RenoiseHost _renoise;
     private readonly RenderQueue _queue;
+    /// <summary>Started without a window, so the icon is the only way to open it.</summary>
+    private readonly bool _startedInTray;
     private TrayIcon? _tray;
     private MainWindow? _window;
 
-    public App(AppPaths paths, AppInstance instance, Database database)
+    public App(AppPaths paths, AppInstance instance, Database database, bool inTray)
     {
         InitializeComponent();
         _paths = paths;
         _instance = instance;
+        _startedInTray = inTray;
         _settings = Settings.Load(paths);
         _library = new LibraryService(database);
         _renoise = new RenoiseHost(_settings);
@@ -57,10 +60,10 @@ public partial class App : Application
         _instance.Listen(() => Dispatcher.BeginInvoke(_window.BringToFront), () => Dispatcher.BeginInvoke(_window.RequestQuit));
         UpdateTray();
         _window.CloseBehaviorChanged += UpdateTray;
-        _window.Show();
+        if (!_startedInTray) _window.Show();
         PrepareStartWithWindows(vm);
 
-        _library.SetScope(_settings.MusicFolder, _settings.ExcludedFolders);
+        _library.SetScope(_settings.MusicFolders, _settings.ExcludedFolders);
         _library.Start();
         Task.Run(() =>
         {
@@ -92,7 +95,7 @@ public partial class App : Application
 
     private void UpdateTray()
     {
-        if (_settings.CloseBehavior == CloseBehavior.KeepInNotificationArea)
+        if (_startedInTray || _settings.CloseBehavior == CloseBehavior.KeepInNotificationArea)
             _tray ??= new TrayIcon(() => _window!.BringToFront(), () => _window!.RequestQuit());
         else
         {

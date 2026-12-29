@@ -174,7 +174,7 @@ public sealed class MainViewModel : Observable
     {
         if (_snapshot is not null && snapshot.Version <= _snapshot.Version) return;
         _snapshot = snapshot;
-        var root = snapshot.Root ?? "";
+        var roots = snapshot.Roots;
         var tags = snapshot.Tags.Select(t => new TagItem(t.Id, t.Name, t.Color)).ToList();
         if (!tags.SequenceEqual(Tags)) { Tags = tags; Raise(nameof(Tags)); }
         var tagById = Tags.ToDictionary(t => t.Id);
@@ -189,14 +189,17 @@ public sealed class MainViewModel : Observable
             var songTags = entry.Song.TagIds.Select(id => tagById.GetValueOrDefault(id)).OfType<TagItem>()
                 .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             var status = statusNames.GetValueOrDefault(entry.Song.Status, "n/a");
-            if (!_songs.TryGetValue(entry.Song.Id, out var item)) _songs[entry.Song.Id] = item = new SongItem(entry, root, songTags, status);
-            item.Update(entry, root, songTags, status, open.Contains(entry.Song.Id));
+            if (!_songs.TryGetValue(entry.Song.Id, out var item)) _songs[entry.Song.Id] = item = new SongItem(entry, roots, songTags, status);
+            item.Update(entry, roots, songTags, status, open.Contains(entry.Song.Id));
         }
         foreach (var id in _songs.Keys.Where(id => !seen.Contains(id)).ToList()) _songs.Remove(id);
 
-        FolderProblem = snapshot.Root is not null && !snapshot.RootExists
-            ? $"The music folder is not available: {snapshot.Root}. Reconnect the drive or choose another folder in Settings. The list is empty until then, nothing was deleted."
-            : null;
+        FolderProblem = snapshot.UnavailableRoots.Count switch
+        {
+            0 => null,
+            1 => $"This music folder is not available: {snapshot.UnavailableRoots[0]}. Reconnect the drive or change the folders in Settings. Its songs are hidden until then, nothing was deleted.",
+            _ => $"These music folders are not available: {string.Join(", ", snapshot.UnavailableRoots)}. Reconnect the drives or change the folders in Settings. Their songs are hidden until then, nothing was deleted.",
+        };
         Raise(nameof(FolderProblem));
         if (_filter.Tags.Any(id => !tagById.ContainsKey(id)))
             _filter = _filter with { Tags = _filter.Tags.Where(tagById.ContainsKey).ToHashSet() };
@@ -232,10 +235,10 @@ public sealed class MainViewModel : Observable
         Summary = (_filter.IsActive ? $"{visible.Count} of {present} songs" : $"{present} songs")
             + (_snapshot.PendingReads > 0 ? $", reading {_snapshot.PendingReads}" : "");
         Raise(nameof(Summary));
-        EmptyText = visible.Count > 0 || _snapshot.Root is null || !_snapshot.RootExists ? null
+        EmptyText = visible.Count > 0 || _snapshot.Roots.Count == 0 || !_snapshot.IsAvailable ? null
             : _filter.Missing ? "No song is missing."
             : _filter.IsActive ? "No song matches the filters. Use Clear filters to see all songs."
-            : "This folder contains no .xrns file yet. Save a song there from Renoise, or choose another folder in Settings.";
+            : "There is no .xrns file in your music folders yet. Save a song there from Renoise, or add another folder in Settings.";
         Raise(nameof(EmptyText));
         Raise(nameof(IsEmpty));
 
@@ -292,19 +295,31 @@ public sealed class MainViewModel : Observable
 
     // Folder tree
 
+    private IReadOnlyList<string> _treeRoots = [];
+
     private void UpdateFolders(LibrarySnapshot snapshot)
     {
-        if (snapshot.Root is null) { Folders.Clear(); return; }
-        if (Folders.Count == 0 || Folders[0].Path != snapshot.Root)
+        var roots = snapshot.Roots;
+        if (!roots.SequenceEqual(_treeRoots))
         {
+            // With several music folders, a line above them shows the songs of all.
+            _treeRoots = roots;
             Folders.Clear();
-            Folders.Add(new FolderNode(snapshot.Root, Path.GetFileName(snapshot.Root) is { Length: > 0 } name ? name : snapshot.Root) { IsExpanded = true });
+            var nodes = roots.Select(r => new FolderNode(r, LibraryScope.NameOf(r, roots)) { IsExpanded = true }).ToList();
+            if (nodes.Count > 1)
+            {
+                var all = new FolderNode("All music folders", "All folders") { IsExpanded = true };
+                foreach (var node in nodes) all.Children.Add(node);
+                nodes = [all];
+            }
+            foreach (var node in nodes) Folders.Add(node);
         }
+        if (roots.Count == 0) return;
         var children = snapshot.Folders.ToLookup(f => Path.GetDirectoryName(f)!, StringComparer.OrdinalIgnoreCase);
         var songFolders = snapshot.Songs.Where(s => !s.Song.IsMissing).GroupBy(s => Path.GetDirectoryName(s.Song.Path)!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-        UpdateNode(Folders[0]);
-        if (_filter.Folder is { } folder && !snapshot.Folders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+        if (roots.Count > 1) Folders[0].Count = Folders[0].Children.Sum(UpdateNode); else UpdateNode(Folders[0]);
+        if (_filter.Folder is { } folder && !(roots.Count > 1 && roots.Contains(folder)) && !snapshot.Folders.Contains(folder, StringComparer.OrdinalIgnoreCase))
             _filter = _filter with { Folder = null }; // the filtered folder was removed or renamed
 
         int UpdateNode(FolderNode node)
@@ -319,7 +334,7 @@ public sealed class MainViewModel : Observable
         }
     }
 
-    /// <summary>Shows only one folder and its sub folders. The music folder itself shows everything.</summary>
+    /// <summary>Shows only one folder and its sub folders. The first line shows everything.</summary>
     public void FilterFolder(FolderNode node)
     {
         var folder = node == Folders.FirstOrDefault() ? null : node.Path;

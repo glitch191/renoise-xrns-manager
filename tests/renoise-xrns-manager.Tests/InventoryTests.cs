@@ -32,20 +32,42 @@ public sealed class InventoryTests : IDisposable
         _library.AddSong(@"Sub\Deep\one.xrns");
         _library.Sync();
         var entry = new SongEntry(_library.Song(@"Sub\Deep\one.xrns"), null);
-        var item = new Views.SongItem(entry, _library.Music, [], "To sort");
+        var item = new Views.SongItem(entry, [_library.Music], [], "To sort");
         Assert.Equal(@"Sub\Deep", item.Folder);
-        item.Update(entry, _library.File("Sub"), [], "To sort", false);
+        item.Update(entry, [_library.File("Sub")], [], "To sort", false);
         Assert.Equal("Deep", item.Folder);
+        // With several music folders the name tells which one. Two folders of the same name are shown with their path.
+        item.Update(entry, [_library.Music, @"D:\Other"], [], "To sort", false);
+        Assert.Equal(@"Music\Sub\Deep", item.Folder);
+        item.Update(entry, [_library.Music, @"D:\Music"], [], "To sort", false);
+        Assert.Equal(_library.File(@"Sub\Deep"), item.Folder);
     }
 
     [Fact]
     public void Exclusion_with_a_separator_is_relative_to_the_music_folder()
     {
-        var scope = new LibraryScope(_library.Music, ["Sub/Old", " "]);
+        var scope = new LibraryScope([_library.Music], ["Sub/Old", " "]);
         Assert.False(scope.Contains(_library.File(@"Sub\Old\a.xrns")));
         Assert.True(scope.Contains(_library.File(@"Old\a.xrns")));
         Assert.True(scope.Contains(_library.File(@"Sub\Older\a.xrns")));
         Assert.False(scope.Contains(_library.Music + @"2\a.xrns"));
+    }
+
+    [Fact]
+    public void Music_folders_never_overlap()
+    {
+        var scope = new LibraryScope([_library.File("Sub"), _library.Music + "\\", @"D:\Other", _library.Music.ToUpperInvariant()], ["Old"]);
+        Assert.Equal([_library.Music, @"D:\Other"], scope.Roots);
+        Assert.True(scope.Contains(@"D:\Other\a.xrns"));
+        Assert.False(scope.Contains(@"D:\Other\Old\a.xrns"));
+        Assert.False(scope.Contains(@"D:\a.xrns"));
+
+        Assert.Null(LibraryScope.Add([_library.Music], _library.File("Sub"), out var parent));
+        Assert.Equal(_library.Music, parent);
+        Assert.Null(LibraryScope.Add([_library.Music], _library.Music + "\\", out _));
+        Assert.Equal([_library.Music, @"D:\Other"], LibraryScope.Add([_library.Music], @"D:\Other", out _));
+        // A folder that contains earlier ones takes their place.
+        Assert.Equal([@"D:\Other", _library.Music], LibraryScope.Add([_library.File("Sub"), @"D:\Other", _library.File("Old")], _library.Music, out _));
     }
 
     [Fact]
@@ -65,7 +87,7 @@ public sealed class InventoryTests : IDisposable
         _library.AddSong("one.xrns");
         _library.Sync();
         Directory.Move(_library.Music, _library.Music + "-away");
-        Assert.False(_library.Sync().Scan.RootExists);
+        Assert.Equal([_library.Music], _library.Sync().Scan.UnavailableRoots);
         Assert.False(Assert.Single(_library.Database.GetSongs()).IsMissing);
     }
 

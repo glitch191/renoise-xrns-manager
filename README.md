@@ -1,21 +1,21 @@
 # renoise-xrns-manager
 
-A Windows application that sorts [Renoise](https://www.renoise.com) songs. It lists every `.xrns` file of a folder and its sub folders on a board with one column per status. You can tag songs, take notes, listen to the WAV next to each song, and have Renoise render the WAVs that are missing or outdated.
+A Windows application that sorts [Renoise](https://www.renoise.com) songs. It lists every `.xrns` file of the folders you choose, with their sub folders, on a board with one column per status. You can tag songs, take notes, listen to the WAV next to each song, and have Renoise render the WAVs that are missing or outdated.
 
-![Main window with six status columns outlined from red to green, the folder tree on the left and the details of the selected song on the right](docs/screenshots/main-view.png)
+![Main window with six status columns outlined from red to green, the tree of two music folders on the left and the details of the selected song on the right](docs/screenshots/main-view.png)
 
 *The board, with one song selected. All songs in the screenshots are fictional.*
 
 ## What it does
 
-- Finds the songs in the folder you choose, and follows added, changed, moved and renamed files while it runs.
+- Finds the songs in one or more folders, and follows added, changed, moved and renamed files while it runs.
 - Shows them on a board or in a list that can be sorted and grouped by tag.
 - Moves songs from one status to another with drag and drop or with one key. You can rename, recolor, move, add and delete statuses.
 - Filters by folder, status, tag, WAV state, name and note.
 - Plays the WAV with the same name as the song, with a waveform, seeking and looping.
 - Renders WAVs through Renoise, one after the other, from a queue that you start.
 
-Songs are never modified, moved, renamed or deleted. The only files the application writes in the music folder are the WAVs you ask for. It does not connect to the Internet.
+Songs are never modified, moved, renamed or deleted. The only files the application writes in the music folders are the WAVs you ask for. It does not connect to the Internet.
 
 ![List view with songs grouped by tag, showing folder, status, BPM, date, size and WAV state](docs/screenshots/list-view.png)
 
@@ -43,7 +43,7 @@ To remove the application, turn off **Start with Windows** in Settings, then del
 
 ## First steps
 
-1. Choose your music folder. The application remembers it.
+1. Choose your music folder. The application remembers it. To add others, choose **Add** above the folder tree.
 2. New songs arrive in the first status, **To sort**. Drag them to another column, or select them and press a number key.
 3. Press `T` to tag the selected songs. A tag disappears when no song uses it any more.
 
@@ -57,11 +57,11 @@ The **Statuses** button opens the status editor. There can be up to ten statuses
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| Music folder | none | The folder that is scanned, with its sub folders |
-| Excluded sub folders | `User Library` | Names, or paths relative to the music folder, one per line |
+| Music folders | none | The folders that are scanned, with their sub folders. Removing one only hides its songs |
+| Excluded sub folders | `User Library` | Names, or paths relative to their music folder, one per line |
 | Zoom | 125% | From 100% to 200% |
 | When the window is closed | Quit | Quit, or keep running in the notification area |
-| Start with Windows | on | Opens the application when you sign in. Off by default with `--data-dir` |
+| Start with Windows | on | Starts the application when you sign in, as an icon in the notification area without a window. Off by default with `--data-dir` |
 | Renoise | program that opens `.xrns` files | The `Renoise.exe` that renders |
 | Sample rate, bit depth, interpolation | 44100 Hz, 24 bits, precise | Format of the rendered WAVs |
 | Wait for plugins | 5 seconds | Time between opening a song and rendering it |
@@ -123,6 +123,8 @@ To restore a backup:
 1. Quit the application. If it is in the notification area, right-click its icon and choose **Quit**.
 2. Rename `library.db`, and delete `library.db-wal` and `library.db-shm` if they exist.
 3. Copy the file you want from `backups` and name the copy `library.db`.
+
+If a music folder is not available, for example on an unplugged drive, its songs are hidden until it returns. Their statuses, tags and notes are kept.
 
 To keep the data somewhere else, start the application with `--data-dir`:
 

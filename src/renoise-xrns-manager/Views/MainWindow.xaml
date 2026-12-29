@@ -271,7 +271,7 @@
         <Border x:Name="FolderPanel" Width="200" Margin="0,0,8,0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource Radius}">
           <DockPanel>
             <DockPanel DockPanel.Dock="Top" Margin="10,0,4,0">
-              <Button DockPanel.Dock="Right" Content="Change" Style="{StaticResource FlatButton}" Click="OnChangeFolder" ToolTip="Choose another music folder"/>
+              <Button DockPanel.Dock="Right" Content="Add" Style="{StaticResource FlatButton}" Click="OnAddFolders" ToolTip="Add music folders. Remove them in Settings" AutomationProperties.Name="Add music folders"/>
               <TextBlock Text="Folders" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
             <TextBlock DockPanel.Dock="Bottom" Text="{Binding Summary}" Style="{StaticResource Muted}" Margin="10,6" TextWrapping="Wrap"/>

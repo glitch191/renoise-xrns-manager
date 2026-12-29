@@ -18,17 +18,21 @@ public sealed record SongEntry(Song Song, DiskFile? Wav)
 /// <summary>Everything the interface shows, read at one moment.</summary>
 public sealed record LibrarySnapshot(
     long Version,
-    string? Root,
-    bool RootExists,
+    IReadOnlyList<string> Roots,
+    IReadOnlyList<string> UnavailableRoots,
     IReadOnlyList<SongEntry> Songs,
     IReadOnlyList<Tag> Tags,
     IReadOnlyList<SongStatus> Statuses,
     IReadOnlyList<string> Folders,
     IReadOnlyList<MatchCandidate> Candidates,
-    int PendingReads);
+    int PendingReads)
+{
+    /// <summary>False only when no music folder can be read.</summary>
+    public bool IsAvailable => Roots.Count == 0 || UnavailableRoots.Count < Roots.Count;
+}
 
 /// <summary>
-/// Keeps the database in line with the music folder. All work runs on background threads. Every batch of file
+/// Keeps the database in line with the music folders. All work runs on background threads. Every batch of file
 /// system events leads to one complete scan, which is fast and makes lost events harmless.
 /// </summary>
 public sealed class LibraryService : IDisposable
@@ -36,13 +40,14 @@ public sealed class LibraryService : IDisposable
     private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan MaxDebounce = TimeSpan.FromMilliseconds(900);
     private static readonly TimeSpan MissingDelay = TimeSpan.FromMilliseconds(1200);
+    private static readonly TimeSpan FolderPoll = TimeSpan.FromSeconds(5);
 
     private readonly Channel<bool> _requests = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _publishGate = new();
     private readonly Dictionary<long, long> _goneSince = [];
     private readonly Dictionary<long, (int Attempts, long NextTry)> _retries = [];
-    private FileSystemWatcher? _watcher;
+    private readonly Dictionary<string, FileSystemWatcher> _watchers = [];
     private volatile LibraryScope? _scope;
     private volatile ScanResult? _scan;
     private volatile bool _scopeChanged = true;
@@ -62,9 +67,9 @@ public sealed class LibraryService : IDisposable
 
     public void Start() => _loop = Task.Run(LoopAsync);
 
-    public void SetScope(string? root, IEnumerable<string> exclusions)
+    public void SetScope(IReadOnlyCollection<string> roots, IEnumerable<string> exclusions)
     {
-        _scope = root is null ? null : new LibraryScope(root, exclusions);
+        _scope = roots.Count == 0 ? null : new LibraryScope(roots, exclusions);
         _scan = null;
         _scopeChanged = true;
         RequestScan();
@@ -94,16 +99,21 @@ public sealed class LibraryService : IDisposable
     {
         var token = _stop.Token;
         TimeSpan? next = null;
+        var onlyWaitingForFolder = false;
         while (!token.IsCancellationRequested)
         {
             try
             {
-                await WaitForWorkAsync(next, token);
+                var requested = await WaitForWorkAsync(next, token);
+                // The other folders are watched, so nothing has to be scanned until a missing one returns.
+                if (!requested && onlyWaitingForFolder && _scan?.UnavailableRoots.Any(Directory.Exists) == false) continue;
+                onlyWaitingForFolder = false;
                 if (_scope is not { } scope) { Publish(); next = null; continue; }
                 if (_scopeChanged) { _scopeChanged = false; _goneSince.Clear(); _retries.Clear(); }
-                EnsureWatcher(scope);
+                EnsureWatchers(scope);
                 next = Synchronize(scope);
                 if (ReadContents(token) is { } retry && (next is null || retry < next)) next = retry;
+                if (next is null && _scan?.UnavailableRoots.Count > 0) (next, onlyWaitingForFolder) = (FolderPoll, true);
             }
             catch (OperationCanceledException) { return; }
             catch (Exception e)
@@ -114,12 +124,14 @@ public sealed class LibraryService : IDisposable
         }
     }
 
-    private async Task WaitForWorkAsync(TimeSpan? next, CancellationToken token)
+    /// <summary>Returns false after a timed wait without a request.</summary>
+    private async Task<bool> WaitForWorkAsync(TimeSpan? next, CancellationToken token)
     {
-        if (!await WaitForRequestAsync(next ?? Timeout.InfiniteTimeSpan, token)) return; // timed retry
+        if (!await WaitForRequestAsync(next ?? Timeout.InfiniteTimeSpan, token)) return false; // timed retry
         // Group events that arrive close together.
         var watch = Stopwatch.StartNew();
         while (_scan is not null && watch.Elapsed < MaxDebounce && await WaitForRequestAsync(Quiet, token)) { }
+        return true;
     }
 
     private async Task<bool> WaitForRequestAsync(TimeSpan timeout, CancellationToken token)
@@ -148,7 +160,6 @@ public sealed class LibraryService : IDisposable
         foreach (var id in unconfirmed) _goneSince.TryAdd(id, now);
         Publish();
 
-        if (!scan.RootExists) return TimeSpan.FromSeconds(5);
         return unconfirmed.Count > 0 ? MissingDelay + TimeSpan.FromMilliseconds(50) : null;
     }
 
@@ -207,25 +218,32 @@ public sealed class LibraryService : IDisposable
         {
             var scope = _scope;
             var scan = _scan;
-            var songs = scope is null || scan is not { RootExists: true } ? [] : Database.GetSongs()
-                .Where(s => scope.Contains(s.Path))
+            var songs = scope is null || scan is null ? [] : Database.GetSongs()
+                .Where(s => scope.Contains(s.Path) && !scan.UnavailableRoots.Any(r => LibraryScope.IsUnder(s.Path, r)))
                 .Select(s => new SongEntry(s, s.IsMissing ? null : scan.Wavs.GetValueOrDefault(Path.ChangeExtension(s.Path, ".wav"))))
                 .ToList();
-            snapshot = new LibrarySnapshot(++_version, scope?.Root, scan?.RootExists ?? true, songs,
+            snapshot = new LibrarySnapshot(++_version, scope?.Roots ?? [], scan?.UnavailableRoots ?? [], songs,
                 Database.GetTags(), Database.GetStatuses(), scan?.Folders ?? [], Database.GetMatchCandidates(), _pendingReads);
         }
         Changed?.Invoke(snapshot);
     }
 
-    private void EnsureWatcher(LibraryScope scope)
+    private void EnsureWatchers(LibraryScope scope)
     {
-        if (_watcher is not null && _watcher.EnableRaisingEvents && _watcher.Path.Equals(scope.Root, StringComparison.OrdinalIgnoreCase)
-            && Directory.Exists(scope.Root)) return;
-        DisposeWatcher();
-        if (!Directory.Exists(scope.Root)) return;
+        foreach (var (root, watcher) in _watchers.ToList())
+        {
+            if (scope.Roots.Contains(root) && watcher.EnableRaisingEvents && Directory.Exists(root)) continue;
+            watcher.Dispose();
+            _watchers.Remove(root);
+        }
+        foreach (var root in scope.Roots) if (!_watchers.ContainsKey(root) && Directory.Exists(root)) Watch(root);
+    }
+
+    private void Watch(string root)
+    {
         try
         {
-            var watcher = new FileSystemWatcher(scope.Root)
+            var watcher = new FileSystemWatcher(root)
             {
                 IncludeSubdirectories = true,
                 InternalBufferSize = 64 * 1024,
@@ -243,19 +261,13 @@ public sealed class LibraryService : IDisposable
                 RequestScan();
             };
             watcher.EnableRaisingEvents = true;
-            _watcher = watcher;
+            _watchers[root] = watcher;
         }
-        catch (Exception e) when (e is IOException or ArgumentException) { Log.Error("Watching the music folder", e); }
+        catch (Exception e) when (e is IOException or ArgumentException) { Log.Error("Watching a music folder", e); }
     }
 
     private static bool IsRelevant(string path) =>
         path.EndsWith(".xrns", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase);
-
-    private void DisposeWatcher()
-    {
-        _watcher?.Dispose();
-        _watcher = null;
-    }
 
     public void Dispose()
     {
@@ -266,7 +278,7 @@ public sealed class LibraryService : IDisposable
         try { last.Wait(TimeSpan.FromSeconds(10)); } catch (AggregateException e) { Log.Error("Storing the last change", e); }
         _stop.Cancel();
         try { _loop.Wait(TimeSpan.FromSeconds(5)); } catch (AggregateException) { }
-        DisposeWatcher();
+        foreach (var watcher in _watchers.Values) watcher.Dispose();
         _stop.Dispose();
     }
 }

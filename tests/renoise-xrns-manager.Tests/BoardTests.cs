@@ -56,7 +56,7 @@ public sealed class BoardTests : IDisposable
             foreach (var theme in new[] { "Colors", "Controls" })
                 app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri($"pack://application:,,,/renoise-xrns-manager;component/Themes/{theme}.xaml") });
             app.Resources["UiScale"] = new ScaleTransform(1.25, 1.25);
-            var settings = new Settings { MusicFolder = _library.Music, ExcludedFolders = [], CollapsedColumns = [SongStatus.InProgress], ShowFolders = false, ShowDetails = false };
+            var settings = new Settings { MusicFolders = [_library.Music], ExcludedFolders = [], CollapsedColumns = [SongStatus.InProgress], ShowFolders = false, ShowDetails = false };
             using var service = new LibraryService(_library.Database);
             using var player = new AudioPlayer { Volume = 0 };
             var renoise = new RenoiseHost(settings);
@@ -67,7 +67,7 @@ public sealed class BoardTests : IDisposable
                 HwndSource.FromHwnd(new WindowInteropHelper(window).Handle).AddHook(AllowLargerThanScreen);
                 (window.Left, window.Top, window.Width, window.Height) = (-9000, 0, 1900, 900);
             };
-            service.SetScope(_library.Music, []);
+            service.SetScope([_library.Music], []);
             service.Start();
             window.Show();
             Assert.Equal((1900, 900), (window.ActualWidth, window.ActualHeight));
